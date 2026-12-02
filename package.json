@@ -1,0 +1,43 @@
+{
+  "name": "dancrawl",
+  "version": "0.2.0",
+  "description": "Self-hosted web scraper for AI: turn any website or PDF into clean markdown. Scrape, map, crawl, search. CLI + HTTP API + MCP server.",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "dancrawl": "src/cli.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/cli.js serve",
+    "mcp": "node src/cli.js mcp",
+    "test": "node --test test/*.test.js",
+    "bench": "node bench/bench.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "linkedom": "0.18.15",
+    "playwright": "1.63.0",
+    "robots-parser": "3.1.2",
+    "turndown": "7.2.5",
+    "turndown-plugin-gfm": "1.0.2",
+    "unpdf": "2.2.3",
+    "zod": "4.6.7"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DrDanXD/dancrawl.git"
+  },
+  "keywords": [
+    "web-scraping",
+    "crawler",
+    "markdown",
+    "mcp",
+    "claude",
+    "pdf",
+    "llm"
+  ]
+}

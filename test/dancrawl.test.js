@@ -1,0 +1,577 @@
+import assert from 'node:assert/strict';
+import { after, before, describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { chromium } from 'playwright';
+import { scrape, scrapeMany } from '../src/scrape.js';
+import { clearCache } from '../src/cache.js';
+import { map } from '../src/map.js';
+import { crawl } from '../src/crawl.js';
+import http from 'node:http';
+import { parseDuckDuckGo, search } from '../src/search.js';
+import { createServer } from '../src/server.js';
+import { closeBrowser } from '../src/browser.js';
+import { startFixture } from './fixture.js';
+
+let site;
+before(async () => {
+  // A real two-page PDF, printed by the browser, for the PDF tests.
+  const browser = await chromium.launch();
+  const page = await browser.newPage();
+  await page.setContent(
+    `<title>Attention Is All You Need</title><h1>Attention Is All You Need</h1>
+     <p>The dominant sequence transduction models are based on recurrent networks.</p>
+     <div style="break-before: page"><h2>Second Page Heading</h2><p>We propose the Transformer architecture.</p></div>`,
+  );
+  const pdf = await page.pdf();
+  await browser.close();
+  site = await startFixture({ pdf });
+});
+after(async () => {
+  await closeBrowser();
+  await site.close();
+});
+
+describe('scrape', () => {
+  test('semantic page: keeps every heading, drops site furniture', async () => {
+    const { markdown, metadata } = await scrape(`${site.origin}/semantic`);
+    for (const heading of ['# Semantic Title', '## History', '## Techniques', '### Parsing']) {
+      assert.ok(markdown.includes(heading), `missing "${heading}"`);
+    }
+    assert.ok(markdown.includes('By Sam Poe'), 'byline inside <article><header> is kept');
+    assert.ok(markdown.includes('- First item\n- Second item'), 'compact list items');
+    assert.ok(!markdown.includes('SITE NAV LINK'));
+    assert.ok(!markdown.includes('SITE FOOTER TEXT'));
+    assert.ok(!markdown.includes('Deutsch'), 'language switcher is dropped');
+    assert.ok(!markdown.includes('[]('), 'no empty links');
+    assert.equal(metadata.title, 'Semantic Page');
+    assert.equal(metadata.statusCode, 200);
+    assert.equal(metadata.rendered, false, 'static page needs no browser');
+  });
+
+  test('plain article: finds the article without semantic tags', async () => {
+    const { markdown } = await scrape(`${site.origin}/article`);
+    assert.ok(markdown.includes('Plain Article'));
+    assert.ok(markdown.includes('## Second Section'));
+    assert.ok(markdown.includes('Jane Roe'), 'author name is kept');
+    assert.ok(!markdown.includes('SIDEBAR PROMO TEXT'));
+    assert.ok(markdown.includes(`[semantic page](${site.origin}/semantic)`), 'absolute link, no tooltip');
+  });
+
+  test('onlyMainContent false keeps the whole page', async () => {
+    const { markdown } = await scrape(`${site.origin}/semantic`, { onlyMainContent: false });
+    assert.ok(markdown.includes('SITE FOOTER TEXT'));
+  });
+
+  test('JavaScript page: falls back to the browser automatically', async () => {
+    const { markdown, metadata } = await scrape(`${site.origin}/app`);
+    assert.ok(markdown.includes('# Rendered by JavaScript'));
+    assert.ok(markdown.includes('Client side content'));
+    assert.equal(metadata.rendered, true);
+  });
+
+  test('render "never" stays on plain HTTP', async () => {
+    const { markdown, metadata } = await scrape(`${site.origin}/app`, { render: 'never' });
+    assert.ok(!markdown.includes('Rendered by JavaScript'));
+    assert.equal(metadata.rendered, false);
+  });
+
+  test('tables: data table becomes markdown, layout table is unwrapped', async () => {
+    const { markdown } = await scrape(`${site.origin}/tables`);
+    assert.match(markdown, /\| Name \| Height \|\n\| --- \| --- \|\n\| Burj Khalifa \| 828 \|/);
+    assert.ok(markdown.includes('LAYOUT CELL ONE'));
+    assert.ok(!markdown.includes('<table'), 'no raw HTML tables');
+
+    const { extract } = await import('../src/extract.js');
+    const cells = extract(
+      '<main><table><tr><th>Key</th><th>Value</th></tr><tr><td>DOI</td><td><p>10.1000/x</p><p>via DataCite</p></td></tr><tr><td>a|b</td><td>c</td></tr></table></main>',
+      'https://example.com/',
+    ).markdown;
+    assert.ok(cells.includes('| DOI | 10.1000/x<br>via DataCite |'), cells);
+    assert.ok(cells.includes('| a\\|b | c |'), 'a pipe inside a cell is escaped');
+  });
+
+  test('formats: links, html, rawHtml, screenshot', async () => {
+    const page = await scrape(`${site.origin}/`, { formats: ['markdown', 'links', 'html', 'rawHtml', 'screenshot'] });
+    assert.ok(page.links.includes(`${site.origin}/article`));
+    assert.ok(page.links.includes('https://example.org/elsewhere'));
+    assert.ok(page.html.includes('<h1>Fixture Home</h1>'));
+    assert.ok(page.rawHtml.includes('SITE FOOTER TEXT'));
+    assert.equal(Buffer.from(page.screenshot, 'base64').subarray(1, 4).toString(), 'PNG');
+  });
+
+  test('follows redirects and reports the final URL', async () => {
+    const { metadata } = await scrape(`${site.origin}/redirect`);
+    assert.equal(metadata.url, `${site.origin}/article`);
+    assert.equal(metadata.sourceURL, `${site.origin}/redirect`);
+  });
+
+  test('decodes non-UTF-8 pages', async () => {
+    const { markdown } = await scrape(`${site.origin}/latin1`);
+    assert.ok(markdown.includes('# Café crème'));
+  });
+
+  test('returns JSON as a fenced block', async () => {
+    const { markdown } = await scrape(`${site.origin}/data.json`);
+    assert.equal(markdown, '```json\n{"hello":"world"}\n```');
+  });
+
+  test('reports a 404 through statusCode', async () => {
+    const { metadata } = await scrape(`${site.origin}/missing`, { render: 'never' });
+    assert.equal(metadata.statusCode, 404);
+  });
+
+  test('rejects bad input clearly', async () => {
+    await assert.rejects(scrape(`${site.origin}/archive.zip`), /Unsupported content type "application\/zip"/);
+    await assert.rejects(scrape(`${site.origin}/file.pdf`), /Could not read the PDF/);
+    await assert.rejects(scrape('ftp://example.com/x'), /Only http and https/);
+    await assert.rejects(scrape(''), /A URL is required/);
+    await assert.rejects(scrape(`${site.origin}/`, { formats: ['pdf'] }), /Unknown format "pdf"/);
+  });
+
+  test('allowPrivate false blocks local and private addresses', async () => {
+    await assert.rejects(scrape(`${site.origin}/`, { allowPrivate: false }), /private or local address/);
+    await assert.rejects(scrape('http://localhost:1/', { allowPrivate: false }), /private or local address/);
+    await assert.rejects(scrape('http://[::1]/', { allowPrivate: false }), /private or local address/);
+    await assert.rejects(scrape('http://169.254.169.254/latest/meta-data', { allowPrivate: false }), /private or local address/);
+  });
+});
+
+describe('smart waiting', () => {
+  test('content drawn by a timer 1.5 s after load is captured without any waitFor', async () => {
+    const { markdown, metadata } = await scrape(`${site.origin}/late`);
+    assert.ok(markdown.includes('# Arrived Late'), markdown);
+    assert.equal(metadata.rendered, true);
+  });
+
+  test('content loaded from an API call is captured', async () => {
+    const { markdown } = await scrape(`${site.origin}/fetch-app`);
+    assert.ok(markdown.includes('# Loaded From API'));
+    assert.ok(markdown.includes('- Delta is an item that came from the API response'));
+  });
+
+  test('the browser reuses the HTML that was already downloaded', async () => {
+    clearCache();
+    site.hits.length = 0;
+    const { markdown } = await scrape(`${site.origin}/app`);
+    assert.ok(markdown.includes('# Rendered by JavaScript'));
+    assert.deepEqual(site.hits, ['/app'], 'the page was downloaded once, not twice');
+  });
+
+  test('a page that sets cookies is loaded by the browser itself', async () => {
+    const { markdown } = await scrape(`${site.origin}/cookie-app`);
+    assert.ok(markdown.includes('# Signed In'), markdown.slice(0, 80));
+  });
+
+  test('an endless timer loop on a thin page does not stall the scrape', async () => {
+    const started = Date.now();
+    const { markdown } = await scrape(`${site.origin}/polling`);
+    assert.ok(markdown.includes('Short page.'));
+    assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
+  });
+});
+
+describe('PDF', () => {
+  test('reads text, title and page count', async () => {
+    const { markdown, metadata } = await scrape(`${site.origin}/paper.pdf`);
+    assert.ok(markdown.includes('The dominant sequence transduction models'));
+    assert.ok(markdown.includes('We propose the Transformer architecture.'), 'second page is included');
+    assert.equal(metadata.numPages, 2);
+    assert.equal(metadata.title, 'Attention Is All You Need');
+    assert.ok(markdown.startsWith('# Attention Is All You Need'));
+    assert.equal(metadata.rendered, false);
+  });
+});
+
+describe('lean output', () => {
+  test('drops same-page links, tracking parameters and fake buttons', async () => {
+    const { markdown, links } = await scrape(`${site.origin}/noisy`, { formats: ['markdown', 'links'] });
+    assert.ok(markdown.includes('See the footnote\\[1\\], the'), 'same-page link became plain text');
+    assert.ok(markdown.includes(`[tracked link](${site.origin}/article?id=7)`), 'utm parameters removed');
+    assert.ok(markdown.includes('a fake button') && !markdown.includes('javascript:'));
+    assert.ok(markdown.includes(`![A picture](${site.origin}/pic.png)`));
+    assert.ok(links.includes(`${site.origin}/article?id=7`));
+  });
+
+  test('a tooltip completes a shortened link text; other tooltips are dropped', async () => {
+    const { extract } = await import('../src/extract.js');
+    const html = `<main><p><a href="/a" title="A Light in the Attic">A Light in the ...</a>
+      <a href="/b" title="Same Text">same text</a> <a href="/c" title="Internet bot">bot</a></p></main>`;
+    const { markdown } = extract(html, 'https://example.com/');
+    assert.ok(markdown.includes('[A Light in the Attic](https://example.com/a)'));
+    assert.ok(markdown.includes('[same text](https://example.com/b)'));
+    assert.ok(markdown.includes('[bot](https://example.com/c)'), 'other tooltips are dropped');
+  });
+
+  test('images: false removes images and image-only links', async () => {
+    const { markdown } = await scrape(`${site.origin}/noisy`, { images: false });
+    assert.ok(!markdown.includes('!['));
+    assert.ok(!markdown.includes('[]('));
+    assert.ok(markdown.includes('## Notes'));
+  });
+});
+
+describe('cache', () => {
+  test('maxAge serves a recent copy without touching the site', async () => {
+    clearCache();
+    const first = await scrape(`${site.origin}/semantic`, { maxAge: 60000 });
+    assert.equal(first.metadata.cached, undefined);
+    site.hits.length = 0;
+    const second = await scrape(`${site.origin}/semantic`, { maxAge: 60000, formats: ['markdown', 'links'] });
+    assert.equal(second.metadata.cached, true);
+    assert.equal(second.markdown, first.markdown);
+    assert.ok(second.links.length > 0, 'other formats come from the same cached page');
+    assert.deepEqual(site.hits, []);
+
+    const live = await scrape(`${site.origin}/semantic`);
+    assert.equal(live.metadata.cached, undefined, 'default is always live');
+    assert.deepEqual(site.hits, ['/semantic']);
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const expired = await scrape(`${site.origin}/semantic`, { maxAge: 10 });
+    assert.equal(expired.metadata.cached, undefined, 'older than maxAge means a fresh fetch');
+  });
+
+  test('rendered pages are cached too', async () => {
+    clearCache();
+    await scrape(`${site.origin}/app`, { maxAge: 60000 });
+    site.hits.length = 0;
+    const again = await scrape(`${site.origin}/app`, { maxAge: 60000 });
+    assert.equal(again.metadata.cached, true);
+    assert.equal(again.metadata.rendered, true);
+    assert.ok(again.markdown.includes('# Rendered by JavaScript'));
+    assert.deepEqual(site.hits, []);
+  });
+});
+
+describe('scrapeMany', () => {
+  test('scrapes in parallel, keeps order, reports failures per page', async () => {
+    const pages = await scrapeMany([`${site.origin}/semantic`, `${site.origin}/archive.zip`, `${site.origin}/paper.pdf`, `${site.origin}/app`]);
+    assert.ok(pages[0].markdown.includes('# Semantic Title'));
+    assert.match(pages[1].error, /Unsupported content type/);
+    assert.equal(pages[2].metadata.numPages, 2);
+    assert.ok(pages[3].markdown.includes('# Rendered by JavaScript'));
+    await assert.rejects(scrapeMany([]), /non-empty list/);
+  });
+});
+
+describe('map', () => {
+  test('combines sitemap and page links, same site only', async () => {
+    const urls = await map(site.origin);
+    assert.ok(urls.includes(`${site.origin}/only-in-sitemap?a=1&b=2`), 'from sitemap, entities decoded');
+    assert.ok(urls.includes(`${site.origin}/app`), 'from page links');
+    assert.ok(!urls.some((url) => url.includes('example.org')));
+    assert.equal(new Set(urls).size, urls.length, 'no duplicates');
+  });
+
+  test('search filter and limit', async () => {
+    assert.deepEqual(await map(site.origin, { search: 'sitemap' }), [`${site.origin}/only-in-sitemap?a=1&b=2`]);
+    assert.equal((await map(site.origin, { limit: 2 })).length, 2);
+  });
+});
+
+describe('crawl', () => {
+  test('follows links, obeys robots.txt, skips files, reports failures', async () => {
+    site.hits.length = 0;
+    const result = await crawl(site.origin, { limit: 20, delayMs: 0 });
+    const crawled = result.pages.map((page) => new URL(page.metadata.url).pathname).sort();
+    assert.deepEqual(crawled, ['/', '/app', '/article', '/semantic', '/tables']);
+    assert.deepEqual(result.skipped, [{ url: `${site.origin}/private/secret`, reason: 'disallowed by robots.txt' }]);
+    assert.deepEqual(result.errors, [{ url: `${site.origin}/missing`, error: 'HTTP 404' }]);
+    assert.ok(!site.hits.includes('/private/secret'), 'disallowed page was never requested');
+    assert.ok(!site.hits.includes('/file.pdf'), 'binary file was never requested');
+    assert.ok(result.pages.every((page) => page.markdown && !('links' in page)));
+  });
+
+  test('limit, maxDepth and path filters', async () => {
+    assert.equal((await crawl(site.origin, { limit: 2, delayMs: 0 })).pages.length, 2);
+    assert.equal((await crawl(site.origin, { maxDepth: 0, delayMs: 0 })).pages.length, 1);
+
+    const only = await crawl(site.origin, { includePaths: ['^/(article|semantic)$'], delayMs: 0 });
+    assert.deepEqual(only.pages.map((page) => new URL(page.metadata.url).pathname).sort(), ['/', '/article', '/semantic']);
+
+    const without = await crawl(site.origin, { excludePaths: ['^/app', '^/missing'], delayMs: 0 });
+    assert.ok(!without.pages.some((page) => page.metadata.url.endsWith('/app')));
+    assert.deepEqual(without.errors, []);
+  });
+
+  test('ignoring robots.txt is opt-in', async () => {
+    const result = await crawl(site.origin, { respectRobots: false, delayMs: 0, excludePaths: ['^/missing'] });
+    assert.ok(result.pages.some((page) => page.metadata.url.endsWith('/private/secret')));
+  });
+});
+
+describe('search', () => {
+  test('parses DuckDuckGo results and unwraps redirect links', () => {
+    const html = `
+      <div class="result results_links web-result">
+        <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa%3Fx%3D1&amp;rut=abc">First <b>Result</b></a>
+        <a class="result__snippet">Snippet one.</a></div>
+      <div class="result result--ad"><a class="result__a" href="https://duckduckgo.com/y.js?ad=1">Ad</a></div>
+      <div class="result"><a class="result__a" href="https://example.org/direct">Second</a></div>`;
+    assert.deepEqual(parseDuckDuckGo(html), [
+      { title: 'First Result', url: 'https://example.com/a?x=1', description: 'Snippet one.' },
+      { title: 'Second', url: 'https://example.org/direct', description: '' },
+    ]);
+  });
+});
+
+describe('search engines', () => {
+  const KEYS = ['SEARCH_ENGINE', 'SERPER_API_KEY', 'SERPER_URL', 'SEARXNG_URL', 'SEARXNG_ENGINES'];
+  let saved;
+  let fake;
+  const seen = [];
+
+  before(async () => {
+    saved = Object.fromEntries(KEYS.map((key) => [key, process.env[key]]));
+    // One local server that plays both Serper (POST /serper) and SearXNG (GET /search).
+    const server = http.createServer(async (request, response) => {
+      const url = new URL(request.url, 'http://fake');
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      seen.push({ method: request.method, path: url.pathname, query: Object.fromEntries(url.searchParams), key: request.headers['x-api-key'], body });
+      response.setHeader('content-type', 'application/json');
+      if (url.pathname === '/serper') {
+        if (request.headers['x-api-key'] !== 'good-key') return response.writeHead(403).end('{"message":"Unauthorized."}');
+        return response.end(JSON.stringify({ organic: [
+          { title: 'Google One', link: 'https://example.com/1', snippet: 'First.', position: 1 },
+          { title: 'Google Two', link: 'https://example.com/2', snippet: 'Second.', position: 2 },
+          { title: 'Google Three', link: 'https://example.com/3', position: 3 },
+        ] }));
+      }
+      if (url.searchParams.get('q') === 'blocked') {
+        return response.end(JSON.stringify({ results: [], unresponsive_engines: [['google', 'CAPTCHA']] }));
+      }
+      return response.end(JSON.stringify({ results: [{ title: 'Searx One', url: 'https://example.org/a', content: 'From SearXNG.' }] }));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    fake = { server, base: `http://127.0.0.1:${server.address().port}` };
+  });
+  after(() => {
+    for (const key of KEYS) saved[key] === undefined ? delete process.env[key] : (process.env[key] = saved[key]);
+    fake.server.close();
+  });
+  const configure = (values) => {
+    for (const key of KEYS) delete process.env[key];
+    Object.assign(process.env, values);
+    seen.length = 0;
+  };
+
+  test('a Serper key means Google results', async () => {
+    configure({ SERPER_API_KEY: 'good-key', SERPER_URL: `${fake.base}/serper` });
+    assert.deepEqual(await search('brain aging', { limit: 2 }), [
+      { title: 'Google One', url: 'https://example.com/1', description: 'First.' },
+      { title: 'Google Two', url: 'https://example.com/2', description: 'Second.' },
+    ]);
+    assert.equal(seen[0].method, 'POST');
+    assert.equal(seen[0].key, 'good-key');
+    assert.deepEqual(JSON.parse(seen[0].body), { q: 'brain aging' });
+
+    await search('brain aging', { limit: 30 });
+    assert.deepEqual(JSON.parse(seen[1].body), { q: 'brain aging', num: 30 });
+  });
+
+  test('a bad Serper key gives a clear error', async () => {
+    configure({ SERPER_API_KEY: 'bad-key', SERPER_URL: `${fake.base}/serper` });
+    await assert.rejects(search('anything'), /Serper rejected the API key/);
+  });
+
+  test('engine "google" uses SearXNG restricted to Google when there is no key', async () => {
+    configure({ SEARXNG_URL: fake.base });
+    assert.deepEqual(await search('longevity', { engine: 'google' }), [
+      { title: 'Searx One', url: 'https://example.org/a', description: 'From SearXNG.' },
+    ]);
+    assert.deepEqual(seen[0].query, { q: 'longevity', format: 'json', engines: 'google' });
+  });
+
+  test('SearXNG: default engines, SEARXNG_ENGINES, and blocked engines reported', async () => {
+    configure({ SEARXNG_URL: `${fake.base}/` });
+    await search('longevity');
+    assert.deepEqual(seen[0].query, { q: 'longevity', format: 'json' });
+
+    configure({ SEARXNG_URL: fake.base, SEARXNG_ENGINES: 'google,bing' });
+    await search('longevity');
+    assert.equal(seen[0].query.engines, 'google,bing');
+
+    await assert.rejects(search('blocked'), /Engines that did not answer: google: CAPTCHA/);
+  });
+
+  test('asking for Google with nothing configured explains the two ways in', async () => {
+    configure({});
+    await assert.rejects(search('x', { engine: 'google' }), /SERPER_API_KEY .* or SEARXNG_URL/);
+    await assert.rejects(search('x', { engine: 'searxng' }), /Set SEARXNG_URL/);
+    await assert.rejects(search('x', { engine: 'bing' }), /Unknown search engine "bing"/);
+    await assert.rejects(search('   '), /A search query is required/);
+  });
+});
+
+describe('HTTP API', () => {
+  const listen = (options) =>
+    new Promise((resolve) => {
+      const server = createServer(options).listen(0, '127.0.0.1', () =>
+        resolve({ server, base: `http://127.0.0.1:${server.address().port}` }),
+      );
+    });
+  const call = async (base, path, body, headers = {}) => {
+    const response = await fetch(base + path, {
+      method: body ? 'POST' : 'GET',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: response.status, body: await response.json() };
+  };
+
+  test('scrape, map and crawl endpoints', async () => {
+    const { server, base } = await listen({ allowPrivate: true, apiKey: '' });
+    try {
+      assert.equal((await call(base, '/health')).body.status, 'ok');
+
+      const scraped = await call(base, '/v1/scrape', { url: `${site.origin}/semantic`, formats: ['markdown', 'links'] });
+      assert.equal(scraped.status, 200);
+      assert.equal(scraped.body.success, true);
+      assert.ok(scraped.body.data.markdown.includes('# Semantic Title'));
+      assert.ok(Array.isArray(scraped.body.data.links));
+
+      const mapped = await call(base, '/v1/map', { url: site.origin });
+      assert.ok(mapped.body.links.includes(`${site.origin}/article`));
+
+      const started = await call(base, '/v1/crawl', { url: site.origin, limit: 3, delayMs: 0 });
+      assert.equal(started.body.success, true);
+      let job;
+      for (let attempt = 0; attempt < 100; attempt++) {
+        job = (await call(base, started.body.url)).body;
+        if (job.status !== 'scraping') break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      assert.equal(job.status, 'completed');
+      assert.equal(job.data.length, 3);
+      assert.ok(!('controller' in job));
+
+      const batch = await call(base, '/v1/batch/scrape', { urls: [`${site.origin}/semantic`, `${site.origin}/archive.zip`] });
+      assert.equal(batch.body.data.length, 2);
+      assert.ok(batch.body.data[0].markdown.includes('# Semantic Title'));
+      assert.ok(batch.body.data[1].error);
+
+      assert.equal((await call(base, '/v1/scrape', { url: '' })).status, 400);
+      assert.equal((await call(base, '/v1/scrape', { url: site.origin, formats: 'markdown' })).status, 400);
+      assert.equal((await call(base, '/v1/crawl/unknown-id')).status, 404);
+      assert.equal((await call(base, '/v1/nope', {})).status, 404);
+    } finally {
+      server.close();
+    }
+  });
+
+  test('blocks private addresses by default and enforces the API key', async () => {
+    const { server, base } = await listen({ apiKey: 'secret-key', allowPrivate: false });
+    try {
+      assert.equal((await call(base, '/v1/scrape', { url: site.origin })).status, 401);
+      assert.equal((await call(base, '/v1/scrape', { url: site.origin }, { authorization: 'Bearer wrong' })).status, 401);
+
+      const auth = { authorization: 'Bearer secret-key' };
+      const blocked = await call(base, '/v1/scrape', { url: site.origin }, auth);
+      assert.equal(blocked.status, 400);
+      assert.match(blocked.body.error, /private or local address/);
+      // A caller cannot switch the guard off from the request body.
+      assert.equal((await call(base, '/v1/scrape', { url: site.origin, allowPrivate: true }, auth)).status, 400);
+      assert.equal((await call(base, '/v1/map', { url: site.origin, allowPrivate: true }, auth)).status, 400);
+      assert.equal((await call(base, '/health')).status, 200);
+    } finally {
+      server.close();
+    }
+  });
+});
+
+describe('MCP server over HTTP (connector mode)', () => {
+  test('serves the tools to a remote client and refuses requests without the secret', async () => {
+    const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
+    process.env.DANCRAWL_ALLOW_PRIVATE = '1'; // read when the module loads; lets it reach the local test site
+    const { startMcpHttp } = await import('../src/mcp.js');
+    const { server, token, generated } = await startMcpHttp({ port: 0, token: 'test-secret-0123456789abcdef' });
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+      assert.equal(generated, false);
+
+      // Secret in the address, as pasted into Claude's "Add custom connector" box.
+      const client = new Client({ name: 'remote-test', version: '1.0.0' });
+      await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp/${token}`)));
+      const { tools } = await client.listTools();
+      assert.deepEqual(tools.map((tool) => tool.name).sort(), ['crawl', 'map', 'scrape', 'search']);
+      const scraped = await client.callTool({ name: 'scrape', arguments: { url: `${site.origin}/semantic` } });
+      assert.ok(scraped.content[0].text.includes('## History'));
+      const rendered = await client.callTool({ name: 'scrape', arguments: { url: `${site.origin}/app` } });
+      assert.ok(rendered.content[0].text.includes('Rendered by JavaScript'));
+      await client.close();
+
+      // Secret as a bearer header, for clients that can send one.
+      const withHeader = new Client({ name: 'remote-test', version: '1.0.0' });
+      await withHeader.connect(
+        new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }),
+      );
+      assert.equal((await withHeader.listTools()).tools.length, 4);
+      await withHeader.close();
+
+      const post = (path, headers = {}) =>
+        fetch(base + path, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+        });
+      assert.equal((await post('/mcp')).status, 401, 'no secret');
+      assert.equal((await post('/mcp/wrong-secret-0123456789abcdef')).status, 401, 'wrong secret in the address');
+      assert.equal((await post('/mcp', { authorization: 'Bearer nope' })).status, 401, 'wrong bearer secret');
+      assert.equal((await fetch(`${base}/mcp/${token}`)).status, 405, 'GET is not offered');
+      assert.equal((await fetch(`${base}/health`)).status, 200);
+      await assert.rejects(startMcpHttp({ port: 0, token: 'short' }), /at least 16 characters/);
+    } finally {
+      server.close();
+    }
+  });
+
+  test('makes up a strong secret when none is configured', async () => {
+    const { startMcpHttp } = await import('../src/mcp.js');
+    const saved = process.env.DANCRAWL_MCP_TOKEN;
+    delete process.env.DANCRAWL_MCP_TOKEN;
+    const { server, token, generated } = await startMcpHttp({ port: 0 });
+    server.close();
+    if (saved !== undefined) process.env.DANCRAWL_MCP_TOKEN = saved;
+    assert.equal(generated, true);
+    assert.ok(token.length >= 32);
+  });
+});
+
+describe('MCP server', () => {
+  test('lists four tools and scrapes through the protocol', async () => {
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [fileURLToPath(new URL('../src/cli.js', import.meta.url)), 'mcp'],
+      env: { ...process.env, DANCRAWL_ALLOW_PRIVATE: '1' },
+      stderr: 'ignore',
+    });
+    const client = new Client({ name: 'dancrawl-test', version: '1.0.0' });
+    await client.connect(transport);
+    try {
+      const { tools } = await client.listTools();
+      assert.deepEqual(tools.map((tool) => tool.name).sort(), ['crawl', 'map', 'scrape', 'search']);
+
+      const scraped = await client.callTool({ name: 'scrape', arguments: { url: `${site.origin}/semantic` } });
+      assert.ok(!scraped.isError);
+      assert.ok(scraped.content[0].text.includes('## History'));
+      assert.ok(scraped.content[0].text.includes(`Source: ${site.origin}/semantic`));
+
+      const clipped = await client.callTool({ name: 'scrape', arguments: { url: `${site.origin}/semantic`, maxChars: 1000 } });
+      assert.match(clipped.content[0].text, /\[Truncated: \d+ more characters/);
+
+      const mapped = await client.callTool({ name: 'map', arguments: { url: site.origin, search: 'article' } });
+      assert.equal(mapped.content[0].text, `${site.origin}/article`);
+
+      const pdfPage = await client.callTool({ name: 'scrape', arguments: { url: `${site.origin}/paper.pdf` } });
+      assert.ok(pdfPage.content[0].text.includes('We propose the Transformer architecture.'));
+
+      const failed = await client.callTool({ name: 'scrape', arguments: { url: `${site.origin}/archive.zip` } });
+      assert.equal(failed.isError, true);
+    } finally {
+      await client.close();
+    }
+  });
+});

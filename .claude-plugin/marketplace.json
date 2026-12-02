@@ -1,0 +1,14 @@
+{
+  "name": "dancrawl-marketplace",
+  "owner": {
+    "name": "Dan Crawl"
+  },
+  "plugins": [
+    {
+      "name": "dancrawl",
+      "source": "./",
+      "description": "Self-hosted web scraper for Claude: scrape, map, crawl, search."
+    }
+  ],
+  "description": "Dan Crawl: a self-hosted web scraper for Claude."
+}

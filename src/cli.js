@@ -1,0 +1,225 @@
+#!/usr/bin/env node
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import os from 'node:os';
+
+const HELP = `Dan Crawl: turn any website or PDF into clean markdown
+
+Usage
+  dancrawl scrape <url>...   One or more pages (HTML or PDF) -> markdown
+  dancrawl map <url>         List the URLs of a site
+  dancrawl crawl <url>       Follow links, scrape many pages
+  dancrawl search "<query>"  Search the web
+  dancrawl serve             Start the HTTP API (default http://127.0.0.1:3002)
+  dancrawl mcp               Start the MCP server (for Claude and other agents)
+  dancrawl mcp --http        The same server over HTTP, for a Claude custom connector
+
+Options
+  --json             Print full JSON (markdown + metadata) instead of markdown
+  -o, --out <path>   scrape: write to this file.  crawl: write one .md per page into this folder
+  --full             Keep navigation, footers and sidebars
+  --links            Include the links found on each page
+  --no-images        Leave images out of the markdown (fewer tokens)
+  --max-age <sec>    Reuse a copy fetched up to this many seconds ago (cached on disk)
+  --render <mode>    auto (default) | always | never: when to use the browser
+  --wait <ms>        Extra time for slow JavaScript pages
+  --screenshot <f>   scrape: save a full-page PNG to this file
+  --limit <n>        map / crawl / search: max results
+  --depth <n>        crawl: link hops from the start page (default 3)
+  --include <regex>  crawl: only these paths (repeatable)
+  --exclude <regex>  crawl: skip these paths (repeatable)
+  --ignore-robots    crawl: do not check robots.txt
+  --concurrency <n>  crawl / multi-page scrape: pages in flight at once
+  --delay <ms>       crawl: pause before each request (default 200)
+  --filter <text>    map: keep only URLs containing this text
+  --scrape           search: also fetch every result as markdown
+  --engine <name>    search: duckduckgo | google | searxng (default: picked from your settings)
+  --port <n>         serve: port (default 3002)
+  --host <addr>      serve: address to bind (default 127.0.0.1)
+`;
+
+const { values: flags, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    json: { type: 'boolean' },
+    out: { type: 'string', short: 'o' },
+    full: { type: 'boolean' },
+    links: { type: 'boolean' },
+    'no-images': { type: 'boolean' },
+    'max-age': { type: 'string' },
+    concurrency: { type: 'string' },
+    delay: { type: 'string' },
+    render: { type: 'string' },
+    wait: { type: 'string' },
+    screenshot: { type: 'string' },
+    limit: { type: 'string' },
+    depth: { type: 'string' },
+    include: { type: 'string', multiple: true },
+    exclude: { type: 'string', multiple: true },
+    'ignore-robots': { type: 'boolean' },
+    filter: { type: 'string' },
+    scrape: { type: 'boolean' },
+    http: { type: 'boolean' },
+    engine: { type: 'string' },
+    port: { type: 'string' },
+    host: { type: 'string' },
+    help: { type: 'boolean', short: 'h' },
+  },
+});
+
+// Piping into `head` closes stdout early; that is not an error.
+process.stdout.on('error', (error) => {
+  if (error.code === 'EPIPE') process.exit(0);
+  throw error;
+});
+
+const [command, target] = positionals;
+const number = (value) => (value === undefined ? undefined : Number(value));
+const print = (value) => process.stdout.write(typeof value === 'string' ? `${value}\n` : `${JSON.stringify(value, null, 2)}\n`);
+const note = (message) => process.stderr.write(`${message}\n`);
+
+// A cache only helps the command line if it outlives the process: keep it on disk.
+if (flags['max-age'] && !process.env.DANCRAWL_CACHE_DIR) {
+  process.env.DANCRAWL_CACHE_DIR = path.join(os.homedir(), '.cache', 'dancrawl');
+}
+
+const scrapeOptions = () => ({
+  onlyMainContent: !flags.full,
+  images: !flags['no-images'],
+  render: flags.render,
+  waitFor: number(flags.wait),
+  maxAge: flags['max-age'] ? Number(flags['max-age']) * 1000 : undefined,
+  formats: ['markdown', ...(flags.links ? ['links'] : []), ...(flags.screenshot ? ['screenshot'] : [])],
+});
+
+/** docs.example.com/guide/intro -> docs.example.com-guide-intro.md */
+function fileName(url, taken) {
+  const { hostname, pathname, search: query } = new URL(url);
+  const base = `${hostname}${pathname}${query}`.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').slice(0, 120) || 'index';
+  let name = `${base}.md`;
+  for (let copy = 2; taken.has(name); copy++) name = `${base}-${copy}.md`;
+  taken.add(name);
+  return name;
+}
+
+async function main() {
+  if (flags.help || !command || command === 'help') return print(HELP);
+
+  if (command === 'serve') {
+    const { serve } = await import('./server.js');
+    const server = await serve({ port: number(flags.port), host: flags.host });
+    const { address, port } = server.address();
+    note(`dancrawl API listening on http://${address}:${port}`);
+    return new Promise(() => {}); // run until stopped
+  }
+  if (command === 'mcp' && flags.http) {
+    const { startMcpHttp } = await import('./mcp.js');
+    const { server, token, generated } = await startMcpHttp({ port: number(flags.port), host: flags.host });
+    const { address, port } = server.address();
+    note(`dancrawl MCP server listening on http://${address}:${port}`);
+    note(`Connector address:  https://<your public host>/mcp/${token}`);
+    if (generated) note('That secret is new on every start. To keep it, set DANCRAWL_MCP_TOKEN to it.');
+    return new Promise(() => {});
+  }
+  if (command === 'mcp') {
+    const { startMcp } = await import('./mcp.js');
+    await startMcp();
+    return new Promise(() => {});
+  }
+  if (!target) throw new Error(`"${command}" needs ${command === 'search' ? 'a query' : 'a URL'}. Run: dancrawl --help`);
+  // Each command loads only the code it needs, which keeps start-up short.
+  const { scrape, scrapeMany } = await import('./scrape.js');
+
+  if (command === 'scrape' && positionals.length > 2) {
+    const urls = positionals.slice(1);
+    const pages = await scrapeMany(urls, { ...scrapeOptions(), concurrency: number(flags.concurrency) });
+    const failed = pages.filter((page) => page.error);
+    for (const page of failed) note(`  failed: ${page.url} (${page.error})`);
+    note(`${pages.length - failed.length} pages, ${failed.length} failed`);
+    if (flags.json) return print(pages);
+    const good = pages.filter((page) => !page.error);
+    if (!flags.out) return print(good.map((page) => `<!-- ${page.metadata.url} -->\n\n${page.markdown}`).join('\n\n---\n\n'));
+    await fs.mkdir(flags.out, { recursive: true });
+    const taken = new Set();
+    for (const page of good) {
+      await fs.writeFile(path.join(flags.out, fileName(page.metadata.url, taken)), `${page.markdown}\n`);
+    }
+    return note(`Saved to ${flags.out}/`);
+  }
+
+  if (command === 'scrape') {
+    const page = await scrape(target, scrapeOptions());
+    if (flags.screenshot) {
+      await fs.writeFile(flags.screenshot, Buffer.from(page.screenshot, 'base64'));
+      delete page.screenshot;
+      note(`Screenshot saved to ${flags.screenshot}`);
+    }
+    const output = flags.json ? JSON.stringify(page, null, 2) : page.markdown;
+    if (flags.out) {
+      await fs.writeFile(flags.out, `${output}\n`);
+      return note(`Saved to ${flags.out}`);
+    }
+    return print(output);
+  }
+
+  if (command === 'map') {
+    const { map } = await import('./map.js');
+    const links = await map(target, { limit: number(flags.limit), search: flags.filter });
+    return print(flags.json ? links : links.join('\n'));
+  }
+
+  if (command === 'crawl') {
+    const { crawl } = await import('./crawl.js');
+    const taken = new Set();
+    if (flags.out) await fs.mkdir(flags.out, { recursive: true });
+    const result = await crawl(target, {
+      ...scrapeOptions(),
+      limit: number(flags.limit),
+      maxDepth: number(flags.depth),
+      concurrency: number(flags.concurrency),
+      delayMs: number(flags.delay),
+      includePaths: flags.include,
+      excludePaths: flags.exclude,
+      respectRobots: !flags['ignore-robots'],
+      onPage: async (page) => {
+        note(`  ${page.metadata.url}`);
+        if (!flags.out) return;
+        const header = `---\ntitle: ${JSON.stringify(page.metadata.title || '')}\nurl: ${page.metadata.url}\n---\n\n`;
+        await fs.writeFile(path.join(flags.out, fileName(page.metadata.url, taken)), `${header}${page.markdown}\n`);
+      },
+    });
+    note(`${result.pages.length} pages, ${result.errors.length} failed, ${result.skipped.length} skipped`);
+    for (const failed of result.errors) note(`  failed: ${failed.url} (${failed.error})`);
+    if (flags.out) return note(`Saved to ${flags.out}/`);
+    return print(flags.json ? result : result.pages.map((page) => `<!-- ${page.metadata.url} -->\n\n${page.markdown}`).join('\n\n---\n\n'));
+  }
+
+  if (command === 'search') {
+    const { search } = await import('./search.js');
+    const results = await search(positionals.slice(1).join(' '), {
+      ...scrapeOptions(),
+      limit: number(flags.limit),
+      scrape: flags.scrape,
+      engine: flags.engine,
+    });
+    if (flags.json) return print(results);
+    return print(
+      results
+        .map((result, index) => {
+          const head = `${index + 1}. ${result.title}\n   ${result.url}\n   ${result.description}`;
+          return result.markdown ? `${head}\n\n${result.markdown}` : head;
+        })
+        .join(flags.scrape ? '\n\n---\n\n' : '\n\n'),
+    );
+  }
+
+  throw new Error(`Unknown command "${command}". Run: dancrawl --help`);
+}
+
+main()
+  .catch((error) => {
+    note(`Error: ${error.message}`);
+    process.exitCode = 1;
+  })
+  .finally(async () => (await import('./browser.js')).closeBrowser());
