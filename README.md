@@ -129,29 +129,49 @@ Open Settings → Developer → Edit Config and add this to `claude_desktop_conf
 }
 ```
 
-### C. Connector on claude.ai (web app, cloud sessions)
+### C. Connector for Claude chat, the phone app and Cowork
 
-Claude's servers call a connector over the internet, so Dan Crawl has to run somewhere with a public HTTPS address: a small server, or your own computer behind a tunnel.
+Chat only uses connectors that live at a public HTTPS address; it ignores anything running on your computer. So Dan Crawl has to be hosted once. After that the same connector works in chat on the web, the desktop app and the phone, and in Cowork.
 
-1. Start the remote mode with a long secret of your own:
+**Host it on Render (a few clicks, free plan):**
 
-   ```bash
-   DANCRAWL_MCP_TOKEN=put-a-long-random-secret-here node src/cli.js mcp --http
+1. Open the [Render Dashboard](https://dashboard.render.com/) and sign in with GitHub.
+2. Click **New > Blueprint**, then **Connect** next to this repository.
+3. Render reads `render.yaml` and asks for `DANCRAWL_MCP_TOKEN`. Make up a long secret: 32 or more letters and digits, nothing else. Keep it somewhere safe.
+4. Click **Deploy Blueprint** and wait for the first build (a few minutes).
+5. Copy the service address Render shows, for example `https://dancrawl-abcd.onrender.com`. Opening `<that address>/health` in a browser should show `{"status":"ok"}`.
+
+**Add it to Claude:**
+
+1. Open https://claude.ai/customize/connectors → **Add** → **Add custom connector**.
+2. Name it `Dan Crawl`. As the server URL enter:
+
+   ```
+   https://<your Render address>/mcp/<your secret>
    ```
 
-   It listens on `http://127.0.0.1:3003` and prints the connector address.
+3. Choose **No sign-in**, then **Add**.
+4. In a chat, click **+** in the message box, find Dan Crawl under Connectors, and switch it on.
 
-2. Put HTTPS in front of port 3003 (a tunnel such as Cloudflare Tunnel, or a reverse proxy such as Caddy on a server). Claude needs HTTPS on port 443.
+The secret in the address is what keeps strangers out, so treat that URL like a password. Requests without it get `401`.
 
-3. In Claude open https://claude.ai/customize/connectors → **Add** → **Add custom connector**. Name it `Dan Crawl`, and as the server URL enter:
+What to expect on the free plan (512 MB memory, a tenth of a CPU), measured with the same limits in a container: ordinary pages in under a second, a page that needs the browser in about 10 seconds the first time and about 3 seconds after. Render puts a free service to sleep after 15 minutes without traffic, and waking it takes up to a minute, so the first request after a pause is slow.
 
-   ```
-   https://<your public host>/mcp/<your secret>
-   ```
+**Any other host.** The `Dockerfile` runs anywhere containers run:
 
-   Choose **No sign-in**, then **Add**. Start a new chat or session to see the tools.
+```bash
+docker build -t dancrawl .
+```
 
-The secret in the address is what keeps strangers out, so treat that URL like a password. Clients that can send headers may use `https://<host>/mcp` with `Authorization: Bearer <your secret>` instead. Requests without the secret get `401`.
+```bash
+docker run -p 3003:3003 -e DANCRAWL_MCP_TOKEN=your-long-secret dancrawl
+```
+
+It serves plain HTTP on the port in `PORT` (default 3003); put HTTPS in front of it, since Claude requires HTTPS on port 443. Without Docker, `DANCRAWL_MCP_TOKEN=your-long-secret node src/cli.js mcp --http` starts the same server. Clients that can send headers may use `https://<host>/mcp` with `Authorization: Bearer <your secret>` instead of the secret in the address.
+
+### D. Cowork on your own computer, without hosting
+
+Open **Customize > Plugins** in Claude, choose **Add > Add marketplace**, and enter `DrDanXD/dancrawl`. A plugin's local server loads when the Cowork session runs on your computer. Chat does not use it.
 
 ## Use it as a library
 
@@ -243,7 +263,7 @@ FIRECRAWL_API_KEY=fc-your-key node bench/bench.js --firecrawl --fc-per-minute 8
 | --- | --- |
 | `PORT`, `HOST` | Where the API listens. Default `3002` on `127.0.0.1`. |
 | `DANCRAWL_API_KEY` | When set, the API requires `Authorization: Bearer <key>`. |
-| `DANCRAWL_MCP_TOKEN`, `MCP_PORT` | Secret and port for `mcp --http`. Default port `3003`; without a token a new random one is made on each start. |
+| `DANCRAWL_MCP_TOKEN`, `MCP_PORT` | Secret and port for `mcp --http`. The secret needs 16 or more letters, digits or `- . _ ~`; without one a new random secret is made on each start. The port falls back to `PORT`, then `3003`. |
 | `DANCRAWL_ALLOW_PRIVATE=1` | Let the API and MCP server fetch localhost and private network addresses. Off by default. |
 | `DANCRAWL_MAX_AGE_MS` | Default cache age. `0` (the default) always fetches live; the MCP server defaults to ten minutes. |
 | `DANCRAWL_CACHE_DIR` | Also keep the cache on disk in this folder. The CLI uses `~/.cache/dancrawl` when you pass `--max-age`. |

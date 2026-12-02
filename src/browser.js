@@ -93,6 +93,8 @@ function getBrowser() {
     const { chromium } = await import('playwright');
     return chromium.launch({
       headless: true,
+      // Containers give /dev/shm only 64 MB, which crashes Chromium on large pages; use the temp folder instead.
+      args: ['--disable-dev-shm-usage'],
       proxy: proxyFromEnv(),
       executablePath: process.env.DANCRAWL_CHROMIUM_PATH || undefined,
     });

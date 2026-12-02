@@ -1,0 +1,15 @@
+# One-click hosting on Render (render.com): New > Blueprint > pick this repository.
+# Render builds the Dockerfile, gives the service an https address, and asks you
+# once for DANCRAWL_MCP_TOKEN: a long secret of letters and digits that you make up.
+services:
+  - type: web
+    name: dancrawl
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DANCRAWL_MCP_TOKEN
+        sync: false
+      # The free plan has little memory: one browser tab at a time.
+      - key: DANCRAWL_MAX_PAGES
+        value: "1"

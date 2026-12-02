@@ -118,7 +118,8 @@ async function main() {
     const { server, token, generated } = await startMcpHttp({ port: number(flags.port), host: flags.host });
     const { address, port } = server.address();
     note(`dancrawl MCP server listening on http://${address}:${port}`);
-    note(`Connector address:  https://<your public host>/mcp/${token}`);
+    // A secret you configured yourself is not repeated into the logs.
+    note(`Connector address:  https://<your public host>/mcp/${generated ? token : '<your DANCRAWL_MCP_TOKEN>'}`);
     if (generated) note('That secret is new on every start. To keep it, set DANCRAWL_MCP_TOKEN to it.');
     return new Promise(() => {});
   }

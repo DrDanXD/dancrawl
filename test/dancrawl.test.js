@@ -523,6 +523,7 @@ describe('MCP server over HTTP (connector mode)', () => {
       assert.equal((await fetch(`${base}/mcp/${token}`)).status, 405, 'GET is not offered');
       assert.equal((await fetch(`${base}/health`)).status, 200);
       await assert.rejects(startMcpHttp({ port: 0, token: 'short' }), /at least 16 characters/);
+      await assert.rejects(startMcpHttp({ port: 0, token: 'has/slash+and=signs-0123456789' }), /may only contain/);
     } finally {
       server.close();
     }

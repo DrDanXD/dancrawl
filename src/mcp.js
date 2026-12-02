@@ -165,13 +165,13 @@ const sameSecret = (given, expected) => {
  * It serves plain HTTP on localhost. Put a tunnel or an HTTPS reverse proxy in front of it.
  *
  * @param {object} [options]
- * @param {number} [options.port]  Default 3003.
+ * @param {number} [options.port]  Default MCP_PORT, then PORT, then 3003.
  * @param {string} [options.host]  Default 127.0.0.1.
  * @param {string} [options.token] The secret. Default: DANCRAWL_MCP_TOKEN, or a new random one.
  * @returns {Promise<{server: http.Server, token: string, generated: boolean}>}
  */
 export async function startMcpHttp({
-  port = Number(process.env.MCP_PORT) || 3003,
+  port = Number(process.env.MCP_PORT) || Number(process.env.PORT) || 3003, // hosts such as Render and Cloud Run set PORT
   host = process.env.HOST || '127.0.0.1',
   token = process.env.DANCRAWL_MCP_TOKEN,
 } = {}) {
@@ -179,6 +179,10 @@ export async function startMcpHttp({
   const generated = !token;
   const secret = token || randomBytes(24).toString('base64url');
   if (secret.length < 16) throw new Error('DANCRAWL_MCP_TOKEN must be at least 16 characters long');
+  // The secret travels inside a web address, so it must survive there unchanged.
+  if (!/^[A-Za-z0-9._~-]+$/.test(secret)) {
+    throw new Error('DANCRAWL_MCP_TOKEN may only contain letters, digits and - . _ ~');
+  }
 
   const reply = (response, status, body, headers = {}) => {
     response.writeHead(status, { 'content-type': 'application/json', ...headers });
