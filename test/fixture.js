@@ -123,6 +123,15 @@ const pages = {
        <h2 id="notes">Notes</h2><p>The note.</p></main>`,
     ),
 
+  '/shop': () =>
+    page(
+      'Shop',
+      `<main><h1>Shop</h1>${filler('the shop')}
+         <div class="product"><h3>Alpha</h3><span class="price">$19.99</span> <a href="/shop/alpha">details</a></div>
+         <div class="product"><h3>Beta</h3><span class="price">$1,250.00</span> <a href="/shop/beta">details</a></div></main>`,
+      '<script type="application/ld+json">{"@type":"Store","name":"Fixture Shop"}</script>',
+    ),
+
   '/private/secret': () => page('Secret', `<main><h1>Secret</h1>${filler('secrets')}</main>`),
   '/only-in-sitemap': () => page('Sitemap Only', `<main><h1>Sitemap Only</h1>${filler('sitemaps')}</main>`),
 };

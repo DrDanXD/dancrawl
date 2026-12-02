@@ -4,41 +4,46 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import os from 'node:os';
 
-const HELP = `Dan Crawl: turn any website or PDF into clean markdown
+// Crawling into datasets, the dashboard server, actors, saved sites and exports live in the platform.
+const PLATFORM = ['serve', 'crawl', 'run', 'run-all', 'sites', 'actors', 'export', 'setup-browser'];
+const isPlatformCommand = PLATFORM.includes(process.argv[2]);
+if (isPlatformCommand) {
+  const { runPlatformCommand } = await import('./platform/cli.js');
+  await runPlatformCommand(process.argv[2], process.argv.slice(3));
+}
 
-Usage
+const HELP = `Dan Crawl: read the web, crawl whole sites, search research
+
+Read
   dancrawl scrape <url>...   One or more pages (HTML or PDF) -> markdown
   dancrawl map <url>         List the URLs of a site
-  dancrawl crawl <url>       Follow links, scrape many pages
   dancrawl search "<query>"  Search the web
 
+Research
   dancrawl papers "<query>"  Search papers and preprints (PubMed, bioRxiv, medRxiv ...)
-  dancrawl paper <doi|pmid>   One paper: details, and the full text when it is open access
+  dancrawl paper <doi|pmid>  One paper: details, and the full text when it is open access
   dancrawl trials "<query>"  Search ClinicalTrials.gov
-  dancrawl trial <NCT...>     One trial in full
+  dancrawl trial <NCT...>    One trial in full
   dancrawl arxiv "<query>"   Search arXiv
 
-  dancrawl serve             Start the HTTP API (default http://127.0.0.1:3002)
-  dancrawl mcp               Start the MCP server (for Claude and other agents)
-  dancrawl mcp --http        The same server over HTTP, for a Claude custom connector
+Claude
+  dancrawl mcp               Start the tools for Claude on this computer (MCP over stdio)
+  dancrawl mcp --http        The same tools over HTTP, for a Claude custom connector
 
 Options
   --json             Print full JSON (markdown + metadata) instead of markdown
-  -o, --out <path>   scrape: write to this file.  crawl: write one .md per page into this folder
+  -o, --out <path>   Write to this file (one page) or folder (several pages)
   --full             Keep navigation, footers and sidebars
   --links            Include the links found on each page
   --no-images        Leave images out of the markdown (fewer tokens)
+  --fields <json>    scrape: structured data by CSS selector, e.g. '{"price":".price"}'
+  --items <json>     scrape: one row per repeating element, e.g. '{"selector":".card","fields":{"name":"h3"}}'
   --max-age <sec>    Reuse a copy fetched up to this many seconds ago (cached on disk)
   --render <mode>    auto (default) | always | never: when to use the browser
   --wait <ms>        Extra time for slow JavaScript pages
   --screenshot <f>   scrape: save a full-page PNG to this file
-  --limit <n>        map / crawl / search: max results
-  --depth <n>        crawl: link hops from the start page (default 3)
-  --include <regex>  crawl: only these paths (repeatable)
-  --exclude <regex>  crawl: skip these paths (repeatable)
-  --ignore-robots    crawl: do not check robots.txt
-  --concurrency <n>  crawl / multi-page scrape: pages in flight at once
-  --delay <ms>       crawl: pause before each request (default 200)
+  --concurrency <n>  scrape of several pages: pages in flight at once
+  --limit <n>        map / search / research: max results
   --filter <text>    map: keep only URLs containing this text
   --scrape           search: also fetch every result as markdown
   --engine <name>    search: auto | duckduckgo | bing | google | searxng (default: picked from your settings)
@@ -51,11 +56,12 @@ Options
   --status <x>       trials: e.g. recruiting (repeatable)
   --phase <n>        trials: 1-4, or 0 for early phase 1 (repeatable)
   --category <x>     arxiv: e.g. cs.LG, q-bio.NC
-  --port <n>         serve: port (default 3002)
-  --host <addr>      serve: address to bind (default 127.0.0.1)
+  --port <n>, --host <addr>   mcp --http: where to listen (default 127.0.0.1:3003)
+
 `;
 
-const { values: flags, positionals } = parseArgs({
+// Platform commands read their own options, above.
+const { values: flags, positionals } = isPlatformCommand ? { values: {}, positionals: [] } : parseArgs({
   allowPositionals: true,
   options: {
     json: { type: 'boolean' },
@@ -63,17 +69,14 @@ const { values: flags, positionals } = parseArgs({
     full: { type: 'boolean' },
     links: { type: 'boolean' },
     'no-images': { type: 'boolean' },
+    fields: { type: 'string' },
+    items: { type: 'string' },
     'max-age': { type: 'string' },
     concurrency: { type: 'string' },
-    delay: { type: 'string' },
     render: { type: 'string' },
     wait: { type: 'string' },
     screenshot: { type: 'string' },
     limit: { type: 'string' },
-    depth: { type: 'string' },
-    include: { type: 'string', multiple: true },
-    exclude: { type: 'string', multiple: true },
-    'ignore-robots': { type: 'boolean' },
     filter: { type: 'string' },
     scrape: { type: 'boolean' },
     http: { type: 'boolean' },
@@ -106,6 +109,15 @@ const number = (value) => (value === undefined ? undefined : Number(value));
 const print = (value) => process.stdout.write(typeof value === 'string' ? `${value}\n` : `${JSON.stringify(value, null, 2)}\n`);
 const note = (message) => process.stderr.write(`${message}\n`);
 
+function jsonFlag(name) {
+  if (flags[name] === undefined) return undefined;
+  try {
+    return JSON.parse(flags[name]);
+  } catch {
+    throw new Error(`--${name} must be valid JSON`);
+  }
+}
+
 // A cache only helps the command line if it outlives the process: keep it on disk.
 if (flags['max-age'] && !process.env.DANCRAWL_CACHE_DIR) {
   process.env.DANCRAWL_CACHE_DIR = path.join(os.homedir(), '.cache', 'dancrawl');
@@ -131,15 +143,11 @@ function fileName(url, taken) {
 }
 
 async function main() {
-  if (flags.help || !command || command === 'help') return print(HELP);
-
-  if (command === 'serve') {
-    const { serve } = await import('./server.js');
-    const server = await serve({ port: number(flags.port), host: flags.host });
-    const { address, port } = server.address();
-    note(`dancrawl API listening on http://${address}:${port}`);
-    return new Promise(() => {}); // run until stopped
+  if (flags.help || !command || command === 'help') {
+    const { PLATFORM_HELP } = await import('./platform/cli.js');
+    return print(HELP + PLATFORM_HELP);
   }
+
   if (command === 'mcp' && flags.http) {
     const { startMcpHttp } = await import('./mcp.js');
     const { server, token, generated } = await startMcpHttp({ port: number(flags.port), host: flags.host });
@@ -155,6 +163,7 @@ async function main() {
     await startMcp();
     return new Promise(() => {});
   }
+
   // Research sources: official data services, structured answers.
   const words = positionals.slice(1).join(' ');
   if (command === 'trials') {
@@ -171,7 +180,7 @@ async function main() {
     });
     return print(flags.json ? found : formatTrials(found));
   }
-  if (!target) throw new Error(`"${command}" needs ${['scrape', 'map', 'crawl'].includes(command) ? 'a URL' : 'a query'}. Run: dancrawl --help`);
+  if (!target) throw new Error(`"${command}" needs ${['scrape', 'map'].includes(command) ? 'a URL' : 'a query'}. Run: dancrawl --help`);
   if (command === 'papers') {
     const { searchPapers } = await import('./sources/papers.js');
     const { formatPapers } = await import('./sources/format.js');
@@ -206,6 +215,7 @@ async function main() {
     const found = await searchArxiv(words, { limit: number(flags.limit), sort: flags.sort, category: flags.category });
     return print(flags.json ? found : formatArxiv(found));
   }
+
   // Each command loads only the code it needs, which keeps start-up short.
   const { scrape, scrapeMany } = await import('./scrape.js');
 
@@ -227,13 +237,17 @@ async function main() {
   }
 
   if (command === 'scrape') {
-    const page = await scrape(target, scrapeOptions());
+    const fields = jsonFlag('fields');
+    const items = jsonFlag('items');
+    const page = await scrape(target, { ...scrapeOptions(), fields, items });
     if (flags.screenshot) {
       await fs.writeFile(flags.screenshot, Buffer.from(page.screenshot, 'base64'));
       delete page.screenshot;
       note(`Screenshot saved to ${flags.screenshot}`);
     }
-    const output = flags.json ? JSON.stringify(page, null, 2) : page.markdown;
+    // Asking for structured data means wanting the data: print it, not the page text.
+    const structured = fields || items ? { ...(fields ? { fields: page.fields } : {}), ...(items ? { items: page.items } : {}) } : null;
+    const output = flags.json ? JSON.stringify(page, null, 2) : structured ? JSON.stringify(structured, null, 2) : page.markdown;
     if (flags.out) {
       await fs.writeFile(flags.out, `${output}\n`);
       return note(`Saved to ${flags.out}`);
@@ -245,32 +259,6 @@ async function main() {
     const { map } = await import('./map.js');
     const links = await map(target, { limit: number(flags.limit), search: flags.filter });
     return print(flags.json ? links : links.join('\n'));
-  }
-
-  if (command === 'crawl') {
-    const { crawl } = await import('./crawl.js');
-    const taken = new Set();
-    if (flags.out) await fs.mkdir(flags.out, { recursive: true });
-    const result = await crawl(target, {
-      ...scrapeOptions(),
-      limit: number(flags.limit),
-      maxDepth: number(flags.depth),
-      concurrency: number(flags.concurrency),
-      delayMs: number(flags.delay),
-      includePaths: flags.include,
-      excludePaths: flags.exclude,
-      respectRobots: !flags['ignore-robots'],
-      onPage: async (page) => {
-        note(`  ${page.metadata.url}`);
-        if (!flags.out) return;
-        const header = `---\ntitle: ${JSON.stringify(page.metadata.title || '')}\nurl: ${page.metadata.url}\n---\n\n`;
-        await fs.writeFile(path.join(flags.out, fileName(page.metadata.url, taken)), `${header}${page.markdown}\n`);
-      },
-    });
-    note(`${result.pages.length} pages, ${result.errors.length} failed, ${result.skipped.length} skipped`);
-    for (const failed of result.errors) note(`  failed: ${failed.url} (${failed.error})`);
-    if (flags.out) return note(`Saved to ${flags.out}/`);
-    return print(flags.json ? result : result.pages.map((page) => `<!-- ${page.metadata.url} -->\n\n${page.markdown}`).join('\n\n---\n\n'));
   }
 
   if (command === 'search') {
@@ -296,9 +284,11 @@ async function main() {
   throw new Error(`Unknown command "${command}". Run: dancrawl --help`);
 }
 
-main()
-  .catch((error) => {
-    note(`Error: ${error.message}`);
-    process.exitCode = 1;
-  })
-  .finally(async () => (await import('./browser.js')).closeBrowser());
+if (!isPlatformCommand) {
+  main()
+    .catch((error) => {
+      note(`Error: ${error.message}`);
+      process.exitCode = 1;
+    })
+    .finally(async () => (await import('./browser.js')).closeBrowser());
+}

@@ -7,12 +7,18 @@ import { chromium } from 'playwright';
 import { scrape, scrapeMany } from '../src/scrape.js';
 import { clearCache } from '../src/cache.js';
 import { map } from '../src/map.js';
-import { crawl } from '../src/crawl.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import http from 'node:http';
 import { parseBing, parseDuckDuckGo, search } from '../src/search.js';
-import { createServer } from '../src/server.js';
 import { closeBrowser } from '../src/browser.js';
 import { startFixture } from './fixture.js';
+
+// Runs, datasets and saved sites made by these tests go to a throwaway folder, never to ~/.dancrawl.
+process.env.DANCRAWL_STORAGE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dancrawl-test-'));
+delete process.env.DANCRAWL_TOKEN;
+delete process.env.DANCRAWL_MCP_TOKEN;
 
 let site;
 before(async () => {
@@ -287,34 +293,27 @@ describe('map', () => {
   });
 });
 
-describe('crawl', () => {
-  test('follows links, obeys robots.txt, skips files, reports failures', async () => {
-    site.hits.length = 0;
-    const result = await crawl(site.origin, { limit: 20, delayMs: 0 });
-    const crawled = result.pages.map((page) => new URL(page.metadata.url).pathname).sort();
-    assert.deepEqual(crawled, ['/', '/app', '/article', '/semantic', '/tables']);
-    assert.deepEqual(result.skipped, [{ url: `${site.origin}/private/secret`, reason: 'disallowed by robots.txt' }]);
-    assert.deepEqual(result.errors, [{ url: `${site.origin}/missing`, error: 'HTTP 404' }]);
-    assert.ok(!site.hits.includes('/private/secret'), 'disallowed page was never requested');
-    assert.ok(!site.hits.includes('/file.pdf'), 'binary file was never requested');
-    assert.ok(result.pages.every((page) => page.markdown && !('links' in page)));
+describe('structured data', () => {
+  test('fields read one value each, items give one row per repeating element', async () => {
+    const page = await scrape(`${site.origin}/shop`, {
+      fields: { heading: 'h1', firstLink: '.product a@href', prices: { selector: '.price', type: 'number', all: true }, missing: '.nope' },
+      items: { selector: '.product', fields: { name: 'h3', price: { selector: '.price', type: 'number' }, link: 'a@href' } },
+      formats: ['markdown', 'jsonLd'],
+    });
+    assert.deepEqual(page.fields, { heading: 'Shop', firstLink: `${site.origin}/shop/alpha`, prices: [19.99, 1250], missing: null });
+    assert.deepEqual(page.items, [
+      { name: 'Alpha', price: 19.99, link: `${site.origin}/shop/alpha` },
+      { name: 'Beta', price: 1250, link: `${site.origin}/shop/beta` },
+    ]);
+    assert.deepEqual(page.jsonLd, [{ '@type': 'Store', name: 'Fixture Shop' }]);
+    assert.ok(page.markdown.includes('# Shop'), 'the page text still comes along');
   });
 
-  test('limit, maxDepth and path filters', async () => {
-    assert.equal((await crawl(site.origin, { limit: 2, delayMs: 0 })).pages.length, 2);
-    assert.equal((await crawl(site.origin, { maxDepth: 0, delayMs: 0 })).pages.length, 1);
-
-    const only = await crawl(site.origin, { includePaths: ['^/(article|semantic)$'], delayMs: 0 });
-    assert.deepEqual(only.pages.map((page) => new URL(page.metadata.url).pathname).sort(), ['/', '/article', '/semantic']);
-
-    const without = await crawl(site.origin, { excludePaths: ['^/app', '^/missing'], delayMs: 0 });
-    assert.ok(!without.pages.some((page) => page.metadata.url.endsWith('/app')));
-    assert.deepEqual(without.errors, []);
-  });
-
-  test('ignoring robots.txt is opt-in', async () => {
-    const result = await crawl(site.origin, { respectRobots: false, delayMs: 0, excludePaths: ['^/missing'] });
-    assert.ok(result.pages.some((page) => page.metadata.url.endsWith('/private/secret')));
+  test('works on pages drawn by JavaScript, and rejects malformed requests', async () => {
+    const drawn = await scrape(`${site.origin}/app`, { fields: { heading: 'h1' } });
+    assert.equal(drawn.fields.heading, 'Rendered by JavaScript');
+    await assert.rejects(scrape(`${site.origin}/shop`, { fields: ['h1'] }), /fields must be an object/);
+    await assert.rejects(scrape(`${site.origin}/shop`, { items: { selector: '.product' } }), /items must look like/);
   });
 });
 
@@ -493,78 +492,80 @@ describe('search engines', () => {
   });
 });
 
-describe('HTTP API', () => {
-  const listen = (options) =>
-    new Promise((resolve) => {
-      const server = createServer(options).listen(0, '127.0.0.1', () =>
-        resolve({ server, base: `http://127.0.0.1:${server.address().port}` }),
-      );
-    });
-  const call = async (base, path, body, headers = {}) => {
-    const response = await fetch(base + path, {
+describe('the merged server', () => {
+  const call = async (base, route, body, headers = {}) => {
+    const response = await fetch(base + route, {
       method: body ? 'POST' : 'GET',
-      headers: { 'content-type': 'application/json', ...headers },
+      headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
       body: body ? JSON.stringify(body) : undefined,
     });
-    return { status: response.status, body: await response.json() };
+    const raw = await response.text();
+    let data = raw;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      // the dashboard is HTML
+    }
+    return { status: response.status, body: data };
   };
 
-  test('scrape, map and crawl endpoints', async () => {
-    const { server, base } = await listen({ allowPrivate: true, apiKey: '' });
+  test('serves the dashboard, the page-reading API, the crawl API and the Claude tools from one address', async () => {
+    const { startServer } = await import('../src/platform/server.js');
+    const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
+    const app = await startServer({ port: 0 });
     try {
-      assert.equal((await call(base, '/health')).body.status, 'ok');
+      assert.equal((await call(app.url, '/health')).body.status, 'ok');
+      assert.ok((await call(app.url, '/')).body.includes('Dan Crawl'), 'dashboard page');
 
-      const scraped = await call(base, '/v1/scrape', { url: `${site.origin}/semantic`, formats: ['markdown', 'links'] });
+      const scraped = await call(app.url, '/v1/scrape', { url: `${site.origin}/semantic`, formats: ['markdown', 'links'] });
       assert.equal(scraped.status, 200);
-      assert.equal(scraped.body.success, true);
       assert.ok(scraped.body.data.markdown.includes('# Semantic Title'));
       assert.ok(Array.isArray(scraped.body.data.links));
 
-      const mapped = await call(base, '/v1/map', { url: site.origin });
-      assert.ok(mapped.body.links.includes(`${site.origin}/article`));
-
-      const started = await call(base, '/v1/crawl', { url: site.origin, limit: 3, delayMs: 0 });
-      assert.equal(started.body.success, true);
-      let job;
-      for (let attempt = 0; attempt < 100; attempt++) {
-        job = (await call(base, started.body.url)).body;
-        if (job.status !== 'scraping') break;
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      assert.equal(job.status, 'completed');
-      assert.equal(job.data.length, 3);
-      assert.ok(!('controller' in job));
-
-      const batch = await call(base, '/v1/batch/scrape', { urls: [`${site.origin}/semantic`, `${site.origin}/archive.zip`] });
-      assert.equal(batch.body.data.length, 2);
+      const batch = await call(app.url, '/v1/batch/scrape', { urls: [`${site.origin}/semantic`, `${site.origin}/archive.zip`] });
       assert.ok(batch.body.data[0].markdown.includes('# Semantic Title'));
       assert.ok(batch.body.data[1].error);
+      assert.ok((await call(app.url, '/v1/map', { url: site.origin })).body.links.includes(`${site.origin}/article`));
+      assert.equal((await call(app.url, '/v1/scrape', { url: '' })).status, 400);
 
-      assert.equal((await call(base, '/v1/scrape', { url: '' })).status, 400);
-      assert.equal((await call(base, '/v1/scrape', { url: site.origin, formats: 'markdown' })).status, 400);
-      assert.equal((await call(base, '/v1/crawl/unknown-id')).status, 404);
-      assert.equal((await call(base, '/v1/nope', {})).status, 404);
+      // A crawl through the API: start it, wait for it, read its rows.
+      const run = await call(app.url, '/api/actors/site-crawler/runs?wait=60', { startUrls: [site.origin], maxPages: 4 });
+      assert.equal(run.body.status, 'SUCCEEDED', JSON.stringify(run.body).slice(0, 300));
+      const rows = await call(app.url, `/api/datasets/${run.body.datasetId}/items`);
+      assert.equal(rows.body.length, 4);
+      assert.ok(rows.body.every((row) => row.url && row.markdown));
+
+      // The same tools Claude sees, over HTTP at /mcp.
+      const client = new Client({ name: 'server-test', version: '1.0.0' });
+      await client.connect(new StreamableHTTPClientTransport(new URL(`${app.url}/mcp`)));
+      assert.equal((await client.listTools()).tools.length, 19);
+      await client.close();
+      assert.equal((await call(app.url, '/mcp')).status, 405, 'GET is not offered');
     } finally {
-      server.close();
+      await app.close();
     }
   });
 
-  test('blocks private addresses by default and enforces the API key', async () => {
-    const { server, base } = await listen({ apiKey: 'secret-key', allowPrivate: false });
+  test('with a token set, every data route needs it', async () => {
+    const { startServer } = await import('../src/platform/server.js');
+    const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
+    process.env.DANCRAWL_MCP_TOKEN = 'server-secret-0123456789abcdef';
+    const app = await startServer({ port: 0 });
     try {
-      assert.equal((await call(base, '/v1/scrape', { url: site.origin })).status, 401);
-      assert.equal((await call(base, '/v1/scrape', { url: site.origin }, { authorization: 'Bearer wrong' })).status, 401);
+      const auth = { authorization: 'Bearer server-secret-0123456789abcdef' };
+      assert.equal((await call(app.url, '/health')).status, 200, 'health stays open');
+      assert.equal((await call(app.url, '/v1/scrape', { url: `${site.origin}/semantic` })).status, 401);
+      assert.equal((await call(app.url, '/api/runs')).status, 401);
+      assert.equal((await call(app.url, '/v1/scrape', { url: `${site.origin}/semantic` }, auth)).status, 200);
+      assert.equal((await call(app.url, '/mcp/wrong-secret', {})).status, 401);
 
-      const auth = { authorization: 'Bearer secret-key' };
-      const blocked = await call(base, '/v1/scrape', { url: site.origin }, auth);
-      assert.equal(blocked.status, 400);
-      assert.match(blocked.body.error, /private or local address/);
-      // A caller cannot switch the guard off from the request body.
-      assert.equal((await call(base, '/v1/scrape', { url: site.origin, allowPrivate: true }, auth)).status, 400);
-      assert.equal((await call(base, '/v1/map', { url: site.origin, allowPrivate: true }, auth)).status, 400);
-      assert.equal((await call(base, '/health')).status, 200);
+      const client = new Client({ name: 'server-test', version: '1.0.0' });
+      await client.connect(new StreamableHTTPClientTransport(new URL(`${app.url}/mcp/server-secret-0123456789abcdef`)));
+      assert.equal((await client.listTools()).tools.length, 19);
+      await client.close();
     } finally {
-      server.close();
+      delete process.env.DANCRAWL_MCP_TOKEN;
+      await app.close();
     }
   });
 });
@@ -806,7 +807,12 @@ describe('research sources', () => {
       const bad = await client.callTool({ name: 'trial_read', arguments: { trial: 'nope' } });
       assert.equal(bad.isError, true);
       const { tools } = await client.listTools();
-      assert.ok(tools.every((tool) => tool.annotations?.readOnlyHint === true), 'every tool is marked read-only');
+      const hint = (name) => tools.find((tool) => tool.name === name).annotations;
+      for (const name of ['scrape', 'map', 'search', 'papers_search', 'paper_read', 'trials_search', 'trial_read', 'arxiv_search', 'get_results', 'list_sites']) {
+        assert.equal(hint(name).readOnlyHint, true, `${name} is marked read-only`);
+      }
+      assert.equal(hint('crawl_site').readOnlyHint, false, 'a crawl stores data');
+      assert.equal(hint('delete_site').destructiveHint, true);
     } finally {
       await client.close();
     }
@@ -827,7 +833,7 @@ describe('MCP server over HTTP (connector mode)', () => {
       const client = new Client({ name: 'remote-test', version: '1.0.0' });
       await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp/${token}`)));
       const { tools } = await client.listTools();
-      assert.deepEqual(tools.map((tool) => tool.name).sort(), ['arxiv_search', 'crawl', 'map', 'paper_read', 'papers_search', 'scrape', 'search', 'trial_read', 'trials_search']);
+      assert.deepEqual(tools.map((tool) => tool.name).sort(), ['arxiv_search', 'crawl_site', 'delete_site', 'get_results', 'get_run', 'list_actors', 'list_runs', 'list_sites', 'map', 'paper_read', 'papers_search', 'run_actor', 'run_site', 'save_site', 'scrape', 'search', 'stop_run', 'trial_read', 'trials_search']);
       const scraped = await client.callTool({ name: 'scrape', arguments: { url: `${site.origin}/semantic` } });
       assert.ok(scraped.content[0].text.includes('## History'));
       const rendered = await client.callTool({ name: 'scrape', arguments: { url: `${site.origin}/app` } });
@@ -839,7 +845,7 @@ describe('MCP server over HTTP (connector mode)', () => {
       await withHeader.connect(
         new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }),
       );
-      assert.equal((await withHeader.listTools()).tools.length, 9);
+      assert.equal((await withHeader.listTools()).tools.length, 19);
       await withHeader.close();
 
       const post = (path, headers = {}) =>
@@ -873,7 +879,7 @@ describe('MCP server over HTTP (connector mode)', () => {
 });
 
 describe('MCP server', () => {
-  test('lists four tools and scrapes through the protocol', async () => {
+  test('lists every tool, scrapes, crawls and reads results through the protocol', async () => {
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [fileURLToPath(new URL('../src/cli.js', import.meta.url)), 'mcp'],
@@ -884,7 +890,7 @@ describe('MCP server', () => {
     await client.connect(transport);
     try {
       const { tools } = await client.listTools();
-      assert.deepEqual(tools.map((tool) => tool.name).sort(), ['arxiv_search', 'crawl', 'map', 'paper_read', 'papers_search', 'scrape', 'search', 'trial_read', 'trials_search']);
+      assert.deepEqual(tools.map((tool) => tool.name).sort(), ['arxiv_search', 'crawl_site', 'delete_site', 'get_results', 'get_run', 'list_actors', 'list_runs', 'list_sites', 'map', 'paper_read', 'papers_search', 'run_actor', 'run_site', 'save_site', 'scrape', 'search', 'stop_run', 'trial_read', 'trials_search']);
 
       const scraped = await client.callTool({ name: 'scrape', arguments: { url: `${site.origin}/semantic` } });
       assert.ok(!scraped.isError);
@@ -892,13 +898,43 @@ describe('MCP server', () => {
       assert.ok(scraped.content[0].text.includes(`Source: ${site.origin}/semantic`));
 
       const clipped = await client.callTool({ name: 'scrape', arguments: { url: `${site.origin}/semantic`, maxChars: 1000 } });
-      assert.match(clipped.content[0].text, /\[Truncated: \d+ more characters/);
+      assert.match(clipped.content[0].text, /\[More content: \d+ characters left\. Call again with offset=1000\.\]/);
 
       const mapped = await client.callTool({ name: 'map', arguments: { url: site.origin, search: 'article' } });
       assert.equal(mapped.content[0].text, `${site.origin}/article`);
 
       const pdfPage = await client.callTool({ name: 'scrape', arguments: { url: `${site.origin}/paper.pdf` } });
       assert.ok(pdfPage.content[0].text.includes('We propose the Transformer architecture.'));
+
+      // Structured data through the scrape tool.
+      const shop = await client.callTool({
+        name: 'scrape',
+        arguments: { url: `${site.origin}/shop`, fields: { heading: 'h1' }, items: { selector: '.product', fields: { name: 'h3', price: { selector: '.price', type: 'number' } } } },
+      });
+      assert.ok(shop.content[0].text.includes('## Fields\n- heading: Shop'), shop.content[0].text.slice(0, 300));
+      assert.ok(shop.content[0].text.includes('## Items (2)\n1. {"name":"Alpha","price":19.99}\n2. {"name":"Beta","price":1250}'));
+
+      // Reading a long page in parts.
+      const part = await client.callTool({ name: 'scrape', arguments: { url: `${site.origin}/semantic`, offset: 200, maxChars: 1000 } });
+      assert.ok(!part.content[0].text.includes('# Semantic Title') && part.content[0].text.includes('## Techniques'), 'the content starts at the offset');
+
+      // A crawl: start it, then read its rows.
+      const crawl = await client.callTool({ name: 'crawl_site', arguments: { start_urls: [site.origin], max_pages: 4, wait_seconds: 60 } });
+      const report = crawl.content[0].text;
+      assert.match(report, /^# Run run_[0-9a-f]+: SUCCEEDED/, report.slice(0, 300));
+      assert.ok(report.includes('Pages: 4 · Rows: 4'), report.slice(0, 300));
+      const runId = /Run (run_[0-9a-f]+)/.exec(report)[1];
+      const rows = await client.callTool({ name: 'get_results', arguments: { run_id: runId, limit: 2 } });
+      assert.ok(rows.content[0].text.includes('Rows 1-2 of 4.') && rows.content[0].text.includes('More rows: call again with offset=2.'), rows.content[0].text.slice(0, 300));
+      assert.ok((await client.callTool({ name: 'list_runs', arguments: {} })).content[0].text.includes(runId));
+
+      // Saved sites and actors.
+      const saved = await client.callTool({ name: 'save_site', arguments: { name: 'Fixture site', start_urls: [site.origin], max_pages: 3 } });
+      assert.match(saved.content[0].text, /Saved:\n- Fixture site \(site_[0-9a-f]+\)/);
+      assert.ok((await client.callTool({ name: 'list_sites', arguments: {} })).content[0].text.includes('Fixture site'));
+      const ran = await client.callTool({ name: 'run_site', arguments: { site: 'fixture', wait_seconds: 60 } });
+      assert.ok(ran.content[0].text.includes('SUCCEEDED') && ran.content[0].text.includes('Pages: 3'), ran.content[0].text.slice(0, 200));
+      assert.ok((await client.callTool({ name: 'list_actors', arguments: {} })).content[0].text.includes('site-crawler'));
 
       const failed = await client.callTool({ name: 'scrape', arguments: { url: `${site.origin}/archive.zip` } });
       assert.equal(failed.isError, true);

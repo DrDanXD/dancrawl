@@ -1,0 +1,33 @@
+{
+  "title": "Site Crawler",
+  "description": "Point it at one site or many. It finds the pages (sitemap + links), fetches them over fast HTTP, switches to a real browser only for pages that need JavaScript, and returns clean markdown plus any fields you pick by CSS selector.",
+  "version": "0.1.0",
+  "input": {
+    "required": ["startUrls"],
+    "properties": {
+      "startUrls": { "title": "Start URLs", "type": "array", "description": "One address per line. Each site is crawled in parallel." },
+      "maxPages": { "title": "Max pages", "type": "integer", "default": 200, "description": "Stop after this many pages in total. With several sites, each gets an equal share, and unused share goes to the others." },
+      "mode": { "title": "Mode", "type": "string", "enum": ["auto", "http", "browser"], "default": "auto", "description": "auto = HTTP first, browser only when a page needs JavaScript." },
+      "crawl": { "title": "Follow links", "type": "boolean", "default": true, "description": "Off = scrape only the addresses you listed." },
+      "scope": { "title": "Stay within", "type": "string", "enum": ["hostname", "domain", "path", "any"], "default": "hostname", "description": "hostname = same site; domain = also its subdomains; path = only under the start address." },
+      "maxDepth": { "title": "Max link depth", "type": "integer", "description": "How many links away from the start page to go. Empty = no limit (Max pages is the budget)." },
+      "include": { "title": "Only these URLs", "type": "array", "description": "Patterns such as /blog/** or /regex/. Empty = everything in scope." },
+      "exclude": { "title": "Skip these URLs", "type": "array", "description": "Patterns such as /tag/ or /login." },
+      "formats": { "title": "Output", "type": "array", "default": ["markdown"], "description": "Any of: markdown, text, html, rawHtml, links, jsonLd, meta." },
+      "fields": { "title": "Custom fields", "type": "object", "description": "Name -> CSS selector. Example: {\"price\": \".price\", \"image\": \"img.main@src\"}." },
+      "items": { "title": "Repeating items", "type": "object", "description": "One row per element. Example: {\"selector\": \".product\", \"fields\": {\"name\": \"h3\", \"link\": \"a@href\"}}." },
+      "waitFor": { "title": "Wait for selector", "type": "string", "description": "A page counts as loaded once this element exists (browser pages)." },
+      "incremental": { "title": "Only new or changed pages", "type": "boolean", "default": false, "description": "Remembers every page between runs and returns only what is new or different." },
+      "useSitemap": { "title": "Use the sitemap", "type": "boolean", "default": true },
+      "respectRobots": { "title": "Respect robots.txt", "type": "boolean", "default": true },
+      "concurrency": { "title": "Pages in flight (total)", "type": "integer", "default": 20 },
+      "perDomainConcurrency": { "title": "Pages in flight per site", "type": "integer", "default": 8 },
+      "delayMs": { "title": "Delay per site (ms)", "type": "integer", "default": 0 },
+      "maxRetries": { "title": "Retries", "type": "integer", "default": 3 },
+      "timeoutMs": { "title": "Page timeout (ms)", "type": "integer", "default": 20000 },
+      "userAgent": { "title": "User-Agent", "type": "string" },
+      "headers": { "title": "Extra headers", "type": "object" },
+      "proxyUrl": { "title": "Proxy URL", "type": "string" }
+    }
+  }
+}

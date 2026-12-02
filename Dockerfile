@@ -1,4 +1,5 @@
-# Dan Crawl as a remote MCP server (for a Claude custom connector).
+# Dan Crawl on a server: the tools for a Claude custom connector (/mcp).
+# To serve the dashboard and API as well, start it with: node src/cli.js serve
 # Build:  docker build -t dancrawl .
 # Run:    docker run -p 3003:3003 -e DANCRAWL_MCP_TOKEN=<your long secret> dancrawl
 FROM node:22-bookworm-slim
@@ -15,6 +16,8 @@ RUN npm ci --omit=dev \
  && rm -rf /var/lib/apt/lists/* /root/.npm
 
 COPY src ./src
+COPY actors ./actors
+COPY public ./public
 COPY LICENSE README.md ./
 
 # Run as an ordinary user, not root.

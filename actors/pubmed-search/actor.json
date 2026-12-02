@@ -1,0 +1,13 @@
+{
+  "title": "PubMed Search",
+  "description": "Search PubMed and get papers as rows: title, authors, journal, date, abstract, DOI. A short example of a custom actor that talks to an API instead of crawling pages. Copy this folder to build your own.",
+  "version": "0.1.0",
+  "input": {
+    "required": ["query"],
+    "properties": {
+      "query": { "title": "Search query", "type": "string", "description": "Any PubMed query, for example: brain aging AND sleep" },
+      "maxResults": { "title": "Max results", "type": "integer", "default": 50 },
+      "sort": { "title": "Sort by", "type": "string", "enum": ["relevance", "pub_date"], "default": "relevance" }
+    }
+  }
+}

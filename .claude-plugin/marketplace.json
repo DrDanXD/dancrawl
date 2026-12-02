@@ -7,8 +7,8 @@
     {
       "name": "dancrawl",
       "source": "./",
-      "description": "Self-hosted web scraper for Claude: scrape, map, crawl, search."
+      "description": "Your own web reading, crawling and research toolkit as Claude tools."
     }
   ],
-  "description": "Dan Crawl: a self-hosted web scraper for Claude."
+  "description": "Dan Crawl: your own web reading, crawling and research toolkit for Claude."
 }

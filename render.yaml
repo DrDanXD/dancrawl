@@ -10,6 +10,8 @@ services:
     envVars:
       - key: DANCRAWL_MCP_TOKEN
         sync: false
-      # The free plan has little memory: one browser tab at a time.
+      # The free plan has little memory: one browser tab and one crawl at a time.
       - key: DANCRAWL_MAX_PAGES
+        value: "1"
+      - key: DANCRAWL_MAX_RUNS
         value: "1"

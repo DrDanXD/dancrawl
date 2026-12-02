@@ -1,31 +1,47 @@
 # Dan Crawl
 
-One connector for reading the web and searching research. It turns any website or PDF into clean markdown for AI, and it has ready-made tools that return structured results from papers, preprints, clinical trials and arXiv. It runs on your own machine or your own server. No subscription, no API key, no per-page credits.
+Your own web reading, crawling and research toolkit for AI. One install, one Claude connector, no subscription, no API key, no per-page credits.
 
-**Read anything**
+It does three jobs that usually take three products:
+
+- **Read anything.** Any web page or PDF comes back as clean markdown.
+- **Crawl and collect.** Whole sites, fast, into datasets you can read, export or re-run on a schedule. Pull exact values with CSS selectors.
+- **Search research.** Papers, preprints, clinical trials and arXiv, as structured results from official data services.
+
+Use it from **Claude** (19 tools), the **command line**, a **dashboard**, or an **HTTP API**.
+
+## The tools
+
+**Read**
 
 | Tool | What it does |
 | --- | --- |
-| `scrape` | One URL (web page or PDF) → clean markdown, plus links, HTML, screenshot, metadata |
-| `map` | List every URL on a site, fast, from sitemaps and links |
-| `crawl` | Follow links across a site and scrape each page |
-| `search` | Search the web, optionally scrape every result |
+| `scrape` | One URL (web page or PDF) → clean markdown. With `fields` or `items` it also returns structured data picked by CSS selector |
+| `map` | List the URLs of a site, fast, from sitemaps and links |
+| `search` | Search the web, optionally read every result |
 
-**Research sources** (official data services, so nothing is blocked and nothing is guessed)
+**Crawl and collect**
+
+| Tool | What it does |
+| --- | --- |
+| `crawl_site` | Crawl one or many sites into a stored run: sitemap first, fast HTTP, a real browser only where a page needs it |
+| `get_run`, `list_runs`, `stop_run` | Check, list and stop runs |
+| `get_results` | Read the rows a run collected, a page of rows at a time |
+| `save_site`, `list_sites`, `run_site`, `delete_site` | Keep sites you scrape regularly and re-run them by name |
+| `list_actors`, `run_actor` | Small scraping programs you can write yourself (`actors/`) |
+
+**Research** (official data services, so nothing is blocked and nothing is guessed)
 
 | Tool | What it does | Source |
 | --- | --- | --- |
-| `papers_search` | Search papers and preprints with filters for year, open access, preprints; sort by relevance, date or citations | Europe PMC (PubMed, PubMed Central, bioRxiv, medRxiv and more) |
-| `paper_read` | One paper by DOI, PMID, PMCID or link: details, abstract, and the whole text as structured markdown when it is open access | Europe PMC |
-| `trials_search` | Search clinical trials by condition, intervention, status and phase | ClinicalTrials.gov |
-| `trial_read` | One trial in full: design, arms, outcomes, who can join, sites | ClinicalTrials.gov |
-| `arxiv_search` | Search arXiv (AI, computer science, physics, quantitative biology) | arXiv |
-
-Use them from the **command line**, as an **MCP server** inside Claude and other AI agents, or (for the four reading tools) an **HTTP API**.
+| `papers_search` | Papers and preprints with filters for year, open access and preprints; sort by relevance, date or citations | Europe PMC (PubMed, PubMed Central, bioRxiv, medRxiv) |
+| `paper_read` | One paper by DOI, PMID, PMCID or link, with the whole text as structured markdown when it is open access | Europe PMC |
+| `trials_search`, `trial_read` | Clinical trials by condition, treatment, status and phase; one trial in full | ClinicalTrials.gov |
+| `arxiv_search` | AI, computer science, physics and quantitative-biology preprints | arXiv |
 
 ## Install
 
-Needs Node.js 20 or newer.
+Needs Node.js 20.11 or newer.
 
 ```bash
 npm install
@@ -35,10 +51,14 @@ npm install
 npx playwright install chromium
 ```
 
+The second command installs the browser used for JavaScript-heavy pages. Skip it and everything else still works over plain HTTP.
+
 ## Command line
 
+Read:
+
 ```bash
-node src/cli.js scrape https://en.wikipedia.org/wiki/Web_scraping
+node src/cli.js scrape https://en.wikipedia.org/wiki/Sirolimus
 ```
 
 ```bash
@@ -46,7 +66,7 @@ node src/cli.js scrape https://arxiv.org/pdf/1706.03762
 ```
 
 ```bash
-node src/cli.js scrape https://a.com https://b.com https://c.com --out ./pages
+node src/cli.js scrape https://books.toscrape.com/ --items '{"selector":"article.product_pod","fields":{"title":"h3 a@title","price":{"selector":".price_color","type":"number"}}}'
 ```
 
 ```bash
@@ -54,14 +74,20 @@ node src/cli.js map https://books.toscrape.com --limit 20
 ```
 
 ```bash
-node src/cli.js crawl https://quotes.toscrape.com --limit 10 --out ./pages
-```
-
-```bash
 node src/cli.js search "brain aging biomarkers" --limit 5
 ```
 
-Research commands:
+Crawl and collect:
+
+```bash
+node src/cli.js crawl https://books.toscrape.com --max-pages 200 --out books.csv
+```
+
+```bash
+node src/cli.js crawl https://site-a.com https://site-b.com --max-pages 500 --incremental
+```
+
+Research:
 
 ```bash
 node src/cli.js papers '"brain age" MRI' --from 2024 --sort cited --limit 5
@@ -76,58 +102,81 @@ node src/cli.js trials --condition "Alzheimer Disease" --intervention rapamycin 
 ```
 
 ```bash
-node src/cli.js trial NCT04629495
-```
-
-```bash
 node src/cli.js arxiv "brain computer interface" --category q-bio.NC --sort date
 ```
 
-Useful options: `--json`, `--links`, `--no-images` (fewer tokens), `--max-age 3600` (reuse a copy up to an hour old), `--screenshot shot.png`, `--render always`, `--include '^/docs/'`. `node src/cli.js --help` lists them all.
+`node src/cli.js --help` lists every command and option.
 
-## HTTP API
-
-```bash
-node src/cli.js serve
-```
-
-It listens on `http://127.0.0.1:3002`.
+## Dashboard and API
 
 ```bash
-curl -X POST http://127.0.0.1:3002/v1/scrape \
-  -H 'content-type: application/json' \
-  -d '{"url": "https://example.com", "formats": ["markdown", "links"]}'
+npm start
 ```
 
-| Endpoint | Body | Returns |
-| --- | --- | --- |
-| `POST /v1/scrape` | `url`, `formats`, `onlyMainContent`, `images`, `render`, `waitFor`, `timeout`, `maxAge` | `{ success, data: { markdown, links, metadata, ... } }` |
-| `POST /v1/batch/scrape` | `urls`, `concurrency`, plus scrape options | `{ success, data: [...] }`, one entry per URL, in order |
-| `POST /v1/map` | `url`, `limit`, `search`, `includeSubdomains` | `{ success, links: [...] }` |
-| `POST /v1/crawl` | `url`, `limit`, `maxDepth`, `includePaths`, `excludePaths`, plus scrape options | `{ success, id, url }` (a job) |
-| `GET /v1/crawl/:id` | | `{ status, completed, data: [...], errors, skipped }` |
-| `DELETE /v1/crawl/:id` | | Cancels the job |
-| `POST /v1/search` | `query`, `limit`, `scrape`, `engine` | `{ success, data: [{ title, url, description, markdown? }] }` |
+Open http://127.0.0.1:3000. Add a site, press Run, watch it, download the results as JSON, CSV or JSONL.
 
-`formats` can be any of `markdown`, `html`, `rawHtml`, `links`, `screenshot`. `maxAge` is in milliseconds.
+The same address serves the API:
 
-Every result carries `metadata.timing` (where the time went), `metadata.rendered` (whether the browser was needed), `metadata.cached`, and `metadata.blocked` with a `warning` when the site refused the request.
+| Endpoint | What it does |
+| --- | --- |
+| `POST /v1/scrape` | One page: `url`, `formats`, `fields`, `items`, `onlyMainContent`, `images`, `render`, `waitFor`, `maxAge` |
+| `POST /v1/batch/scrape` | Many pages at once: `urls`, `concurrency`, plus scrape options |
+| `POST /v1/map`, `POST /v1/search` | List a site's URLs; search the web |
+| `POST /api/actors/:id/runs[?wait=secs&webhook=url]` | Start a run (body = input). `site-crawler` is the crawler |
+| `GET /api/runs`, `GET /api/runs/:id`, `POST /api/runs/:id/abort` | List, check and stop runs |
+| `GET /api/datasets/:id/items?format=json\|jsonl\|csv&offset&limit&fields&omit` | Results |
+| `GET/POST /api/tasks`, `PUT/DELETE /api/tasks/:id`, `POST /api/tasks/:id/run` | Saved sites |
+| `POST /mcp` | The Claude tools over HTTP |
+
+```bash
+curl -s http://127.0.0.1:3000/v1/scrape -H 'content-type: application/json' -d '{"url": "https://example.com"}'
+```
+
+```bash
+curl -s 'http://127.0.0.1:3000/api/actors/site-crawler/runs?wait=60' -H 'content-type: application/json' -d '{"startUrls": ["https://example.com"], "maxPages": 50}'
+```
+
+## Getting exactly the data you want
+
+**Fields** read one value per page:
+
+```json
+{
+  "title": "h1",
+  "price": { "selector": ".price", "type": "number" },
+  "image": "img.main@src",
+  "tags": { "selector": ".tag", "all": true }
+}
+```
+
+**Items** give one row per repeating element, for listings:
+
+```json
+{
+  "selector": ".product",
+  "fields": { "name": "h3", "link": "a@href", "price": { "selector": ".price", "type": "number" } }
+}
+```
+
+`selector@attr` reads an attribute. Links and image addresses come back complete. Both work in `scrape` (one page, right now) and in `crawl_site` (every page of a site).
+
+**Which pages** a crawl takes: `scope` (`hostname`, `domain`, `path`, `any`), `include` and `exclude` patterns (`/blog/**`, `/tag/`, or a `/regex/`), `maxPages`. With several start sites, each gets an equal share.
+
+**Incremental runs**: turn on `incremental` and the next run returns only pages that are new or changed.
+
+**Schedules and webhooks**: give a saved site a cron line such as `0 6 * * *` and a webhook address. Schedules fire while the dashboard server is running.
 
 ## Install in Claude
 
-The agent gets nine tools: the four reading tools and the five research tools above. Images are left out by default to save tokens, and a page read twice within ten minutes is served from memory.
-
-Pick the route that matches where you use Claude.
+The agent gets all 19 tools. Pick the route that matches where you use Claude.
 
 ### A. Claude Code on your computer
-
-One command, with the real path to this folder:
 
 ```bash
 claude mcp add --transport stdio --scope user dancrawl -- node /absolute/path/to/dancrawl/src/cli.js mcp
 ```
 
-Or as a plugin. Put this folder in a GitHub repository, then inside Claude Code:
+Or as a plugin, inside Claude Code:
 
 ```
 /plugin marketplace add DrDanXD/dancrawl
@@ -140,17 +189,9 @@ On Claude Code 2.1.275 or later this one line does both:
 /plugin install dancrawl --marketplace DrDanXD/dancrawl
 ```
 
-To try the plugin straight from this folder, without GitHub:
-
-```bash
-claude --plugin-dir /absolute/path/to/dancrawl
-```
-
-Claude Code installs the plugin's packages itself. Pages that need JavaScript also need the browser once: `npx playwright install chromium`.
-
 ### B. Claude Desktop app
 
-Open Settings → Developer → Edit Config and add this to `claude_desktop_config.json`, then quit and reopen the app:
+Open Settings → Developer → Edit Config, add this to `claude_desktop_config.json`, then quit and reopen the app:
 
 ```json
 {
@@ -165,7 +206,7 @@ Open Settings → Developer → Edit Config and add this to `claude_desktop_conf
 
 ### C. Connector for Claude chat, the phone app and Cowork
 
-Chat only uses connectors that live at a public HTTPS address; it ignores anything running on your computer. So Dan Crawl has to be hosted once. After that the same connector works in chat on the web, the desktop app and the phone, and in Cowork.
+Chat only uses connectors that live at a public HTTPS address, so Dan Crawl has to be hosted once. After that the same connector works in chat on the web, the desktop app and the phone, and in Cowork.
 
 **Host it on Render (a few clicks, free plan):**
 
@@ -173,23 +214,23 @@ Chat only uses connectors that live at a public HTTPS address; it ignores anythi
 2. Click **New > Blueprint**, then **Connect** next to this repository.
 3. Render reads `render.yaml` and asks for `DANCRAWL_MCP_TOKEN`. Make up a long secret: 32 or more letters and digits, nothing else. Keep it somewhere safe.
 4. Click **Deploy Blueprint** and wait for the first build (a few minutes).
-5. Copy the service address Render shows, for example `https://dancrawl-abcd.onrender.com`. Opening `<that address>/health` in a browser should show `{"status":"ok"}`.
+5. Copy the service address Render shows. Opening `<that address>/health` in a browser should show `{"status":"ok"}`.
 
 **Add it to Claude:**
 
 1. Open https://claude.ai/customize/connectors → **Add** → **Add custom connector**.
-2. Name it `Dan Crawl`. As the server URL enter:
-
-   ```
-   https://<your Render address>/mcp/<your secret>
-   ```
-
+2. Name it `Dan Crawl`. As the server URL enter `https://<your Render address>/mcp/<your secret>`.
 3. Choose **No sign-in**, then **Add**.
 4. In a chat, click **+** in the message box, find Dan Crawl under Connectors, and switch it on.
 
-The secret in the address is what keeps strangers out, so treat that URL like a password. Requests without it get `401`.
+The secret in the address is what keeps strangers out, so treat that URL like a password.
 
-What to expect on the free plan (512 MB memory, a tenth of a CPU), measured with the same limits in a container: ordinary pages in under a second, a page that needs the browser in about 10 seconds the first time and about 3 seconds after. Render puts a free service to sleep after 15 minutes without traffic, and waking it takes up to a minute, so the first request after a pause is slow.
+**What the free plan can and cannot do.** It gives a tenth of a CPU and 512 MB of memory, sleeps after 15 minutes without traffic, and keeps no files between restarts. So:
+
+- Small pages answer in about a second; large pages and anything that needs the browser take several seconds, because the work is CPU-bound. On your own computer the same page takes a fraction of that.
+- The first request after a pause waits for the service to wake (up to a minute).
+- Runs, datasets and saved sites live only until the next restart or deploy, and schedules do not fire while it sleeps. For crawls you want to keep, run Dan Crawl on your own computer or a host with a disk.
+- DuckDuckGo turns cloud servers away, so key-free search is weak there. Set `SERPER_API_KEY` (see "Search") for dependable results.
 
 **Any other host.** The `Dockerfile` runs anywhere containers run:
 
@@ -201,136 +242,138 @@ docker build -t dancrawl .
 docker run -p 3003:3003 -e DANCRAWL_MCP_TOKEN=your-long-secret dancrawl
 ```
 
-It serves plain HTTP on the port in `PORT` (default 3003); put HTTPS in front of it, since Claude requires HTTPS on port 443. Without Docker, `DANCRAWL_MCP_TOKEN=your-long-secret node src/cli.js mcp --http` starts the same server. Clients that can send headers may use `https://<host>/mcp` with `Authorization: Bearer <your secret>` instead of the secret in the address.
+To serve the dashboard and API as well as the Claude tools, start it with `node src/cli.js serve` (set `HOST=0.0.0.0` and a token). Put HTTPS in front; Claude requires HTTPS on port 443.
 
 ### D. Cowork on your own computer, without hosting
 
 Open **Customize > Plugins** in Claude, choose **Add > Add marketplace**, and enter `DrDanXD/dancrawl`. A plugin's local server loads when the Cowork session runs on your computer. Chat does not use it.
 
-## Use it as a library
-
-```js
-import { scrape, scrapeMany } from './src/scrape.js';
-import { crawl } from './src/crawl.js';
-
-const page = await scrape('https://example.com');
-console.log(page.markdown);
-
-const papers = await scrapeMany(['https://arxiv.org/pdf/1706.03762', 'https://arxiv.org/abs/1706.03762']);
-const site = await crawl('https://docs.example.com', { limit: 50, includePaths: ['^/guide/'] });
-```
-
 ## How it works
 
 ```
-URL
- │
- ├─ 0. Cache                       a recent copy, if you allowed one with maxAge
- │
- ├─ 1. Plain HTTP fetch            about 0.1-0.2 s; PDFs are read here too
- │      └─ page empty, an app shell, or refused?
- │             └─ 2. Headless Chromium   reuses the HTML already downloaded, blocks images,
- │                                       fonts and trackers, and stops the moment the page
- │                                       has finished drawing (no fixed sleeps)
- │
- ├─ 3. Find the main content       <main>/<article> first; otherwise everything except
- │                                 navigation, footers, forms and cookie banners
- │
- └─ 4. HTML → markdown             headings, lists, links, tables, code blocks;
-                                   same-page links, tracking parameters and tooltips removed
+one page (scrape)                               a whole site (crawl_site)
+
+URL                                             start URLs
+ │                                               │
+ ├─ cache: a recent copy, if you allowed one     ├─ sitemap gives hundreds of pages in one request
+ ├─ plain HTTP fetch (PDFs are read here too)    ├─ every URL normalized and fetched once
+ │    └─ empty shell, or refused?                ├─ fast HTTP: keep-alive, many pages in flight,
+ │         └─ headless browser: reuses the HTML  │   per-site speed limits, backs off when asked
+ │            already downloaded, blocks images, │    └─ page is an empty shell?
+ │            fonts and trackers, stops the      │         └─ real browser, only for those pages
+ │            moment the page finished drawing   ├─ extract: markdown, links, JSON-LD, your fields
+ ├─ main content: <main>/<article> first,        └─ dataset → JSON / CSV / JSONL / API / webhook
+ │   else everything except navigation
+ └─ HTML → markdown: headings, lists, links,
+    tables (with captions), code blocks
 ```
 
-PDFs get their own path: text is grouped into lines and paragraphs by position, headings are found from font size and section numbers (`3.2.1 ...`), words split across lines are joined, and page numbers and running headers are dropped.
+Two engines, each used where it is strongest. `scrape` uses the careful reader: best markdown, tables, PDFs with their structure, a cache. `crawl_site` uses the fast crawler: a light converter built for throughput, one process per run.
 
 ## Speed
 
-Measured with `npm run bench` (median of 5 live fetches, one warm process), before and after the 0.2 rewrite:
+Single pages, median of 5 live fetches in one warm process (`npm run bench`):
 
-| Page | 0.1 | 0.2 |
-| --- | --- | --- |
-| Small static page | 229 ms | 90 ms |
-| Catalogue page | 531 ms | 114 ms |
-| Docs page (240 KB) | 474 ms | 179 ms |
-| Wikipedia article (242 KB) | 425 ms | 144 ms |
-| Huge table page (1.3 MB) | 2438 ms | 766 ms |
-| JavaScript-only page | 1095 ms | 730 ms |
-| Same page again, cached | n/a | under 1 ms |
-| Command line, start to finish, static page | 1.7-2.0 s | 0.6-0.8 s |
+| Page | Time |
+| --- | --- |
+| Small static page | 90 ms |
+| Wikipedia article (242 KB) | 144 ms |
+| Huge table page (1.3 MB) | 766 ms |
+| JavaScript-only page | 730 ms |
+| Same page again, cached | under 1 ms |
 
-Numbers depend on your network.
+Crawling (`npm run bench:crawl`, and a live practice site):
 
-### Race against Firecrawl
+| Test | Result |
+| --- | --- |
+| Engine only, local site, 2,004 pages, one CPU core | 747 pages/sec |
+| Live site, 60 pages, 8 connections | 1.9 s |
 
-Run on 1 December 2026 from one cloud server: 11 public pages, 3 live fetches each (`maxAge: 0` on both), median time. Dan Crawl ran as a warm process, the way the API and MCP server run.
-
-| Page | Dan Crawl | Firecrawl |
-| --- | --- | --- |
-| example.com | 646 ms | 1,459 ms |
-| quotes.toscrape.com | 100 ms | 526 ms |
-| books.toscrape.com | 167 ms | 1,341 ms |
-| news.ycombinator.com | 290 ms | 1,507 ms |
-| docs.python.org tutorial page | 235 ms | 1,495 ms |
-| react.dev/learn | 330 ms | 1,494 ms |
-| Wikipedia article | 237 ms | 485 ms |
-| Wikipedia table page (1.3 MB) | 993 ms | 2,254 ms |
-| arxiv.org abstract page | 200 ms | 1,370 ms |
-| JavaScript-only page | 789 ms | 896 ms |
-| Page that draws its content 2 s late | 2,828 ms, full content | 823 ms, header only |
-| **Total** | **6.8 s** | **13.7 s** |
-
-What this does and does not show:
-
-- These are open, unprotected pages. Sites behind strong bot protection were not raced, and that is where a hosted service with proxy networks is expected to do better.
-- Firecrawl's time includes the trip to its servers, which is part of using any hosted API. With its cache allowed (its default) Firecrawl may answer faster on popular pages; that was not measured.
-- A one-off `dancrawl` command adds about half a second of start-up, and about 1.5 s more the first time a page needs the browser.
-- Output for the same 11 pages: about 73,000 tokens from Dan Crawl, about 119,000 from Firecrawl. Most of the gap is link tooltips, same-page links and Wikipedia's navigation boxes.
-
-To run the race yourself (one Firecrawl credit per page per run; `--fc-per-minute` keeps you under your plan's rate limit):
+Against Firecrawl, on 1 December 2026 from one cloud server: 11 public pages, 3 live fetches each, median time. Dan Crawl was faster on 10 of 11 (6.8 s against 13.7 s in total); on the eleventh, a page that draws its content two seconds late, Firecrawl answered sooner but without the content. That race used open, unprotected pages and a full CPU. Sites behind strong bot protection were not raced, and that is where a hosted service with proxy networks is expected to do better. To run it yourself (one Firecrawl credit per page per run):
 
 ```bash
 FIRECRAWL_API_KEY=fc-your-key node bench/bench.js --firecrawl --fc-per-minute 8
 ```
 
+Numbers depend on your network and your CPU.
+
+## Search
+
+With nothing configured, `search` asks DuckDuckGo and Bing together and uses DuckDuckGo when it answers. From a home connection that works well. Cloud servers get turned away by DuckDuckGo, and Bing's answers to automated requests are weak; the result says so when that happens.
+
+For dependable results:
+
+| Route | Cost | Setup |
+| --- | --- | --- |
+| **Serper** (Google results) | 2,500 free queries, no card. After that you top up credits; there is no subscription. | Get a key at serper.dev, set `SERPER_API_KEY`. |
+| **SearXNG** | Free and unlimited. You host it. | Run SearXNG, enable its `json` format, set `SEARXNG_URL`. |
+
+Google's own Custom Search JSON API is closed to new customers and ends on January 1, 2027.
+
 ## Settings
 
 | Variable | Meaning |
 | --- | --- |
-| `PORT`, `HOST` | Where the API listens. Default `3002` on `127.0.0.1`. |
-| `DANCRAWL_API_KEY` | When set, the API requires `Authorization: Bearer <key>`. |
-| `DANCRAWL_MCP_TOKEN`, `MCP_PORT` | Secret and port for `mcp --http`. The secret needs 16 or more letters, digits or `- . _ ~`; without one a new random secret is made on each start. The port falls back to `PORT`, then `3003`. |
-| `DANCRAWL_ALLOW_PRIVATE=1` | Let the API and MCP server fetch localhost and private network addresses. Off by default. |
-| `DANCRAWL_MAX_AGE_MS` | Default cache age. `0` (the default) always fetches live; the MCP server defaults to ten minutes. |
-| `DANCRAWL_CACHE_DIR` | Also keep the cache on disk in this folder. The CLI uses `~/.cache/dancrawl` when you pass `--max-age`. |
-| `SERPER_API_KEY` | Search with real Google results through [Serper](https://serper.dev). |
-| `SEARXNG_URL` | Search through your own [SearXNG](https://github.com/searxng/searxng), e.g. `http://localhost:8080`. |
-| `SEARXNG_ENGINES` | Which SearXNG engines to ask, e.g. `google` or `google,bing`. Default: all it has enabled. |
-| `SEARCH_ENGINE` | Force `duckduckgo`, `google` or `searxng`. Default: Google if a Serper key is set, else SearXNG if its URL is set, else DuckDuckGo. |
-| `DANCRAWL_PROXY` | Proxy for the browser, e.g. `http://user:pass@host:port`. `HTTPS_PROXY` also works. |
-| `DANCRAWL_USER_AGENT` | Override the user agent. Default: the version of the installed Chromium. |
-| `DANCRAWL_MAX_PAGES` | Browser tabs open at once. Default 4. |
-| `DANCRAWL_BROWSER_IDLE_MS` | Close the browser after this long without a JavaScript page. Default five minutes. |
+| `HOST`, `PORT` | Where `serve` listens (default `127.0.0.1:3000`). `mcp --http` uses `MCP_PORT`, then `PORT`, then `3003`. |
+| `DANCRAWL_MCP_TOKEN` (or `DANCRAWL_TOKEN`) | The secret. Required when the address is not localhost. 16 or more letters, digits or `- . _ ~`. |
+| `DANCRAWL_ALLOW_PRIVATE=1` | Let Claude and public servers fetch localhost and private-network addresses. Off by default. |
+| `DANCRAWL_STORAGE_DIR` | Where runs, datasets and saved sites are kept (default `~/.dancrawl/storage`). |
+| `DANCRAWL_MAX_RUNS` | Crawl runs at the same time (default: number of CPU cores). |
+| `DANCRAWL_MAX_PAGES` | Browser tabs open at once for `scrape` (default 4). |
+| `DANCRAWL_MAX_AGE_MS` | Default cache age for `scrape`. `0` always fetches live; the Claude tools default to ten minutes. |
+| `DANCRAWL_CACHE_DIR` | Also keep the page cache on disk in this folder. |
+| `SERPER_API_KEY`, `SEARXNG_URL`, `SEARXNG_ENGINES`, `SEARCH_ENGINE` | Search (see above). `SEARCH_ENGINE` forces `auto`, `duckduckgo`, `bing`, `google` or `searxng`. |
+| `DANCRAWL_PROXY`, `HTTPS_PROXY` | Send traffic through a proxy. |
+| `DANCRAWL_USER_AGENT` | Override the user agent used by `scrape`. |
+| `DANCRAWL_BROWSER_IDLE_MS` | Close the browser after this long without a JavaScript page (default five minutes). |
 
-Behind a corporate proxy, also start Node with `NODE_USE_ENV_PROXY=1` so plain fetches use it.
+## Write your own actor
 
-## Google results
+An actor is a folder under `actors/` with two files. It appears in the dashboard, the command line, the API and Claude at once.
 
-Google shows robots a CAPTCHA on its normal results page, and its official Custom Search JSON API is closed to new customers and ends on January 1, 2027. Two routes still give you Google results:
+`actors/my-actor/actor.json`
 
-| Route | Cost | Setup |
-| --- | --- | --- |
-| **Serper** | 2,500 free queries, no card. After that you top up credits; there is no subscription. | Get a key at serper.dev, set `SERPER_API_KEY`. |
-| **SearXNG** | Free and unlimited. You host it. | Run SearXNG, enable its `json` format, set `SEARXNG_URL`. Use `--engine google` (or `SEARXNG_ENGINES=google`) for Google only. |
+```json
+{
+  "title": "My actor",
+  "description": "What it does.",
+  "input": { "required": ["query"], "properties": { "query": { "title": "Query", "type": "string" } } }
+}
+```
 
-Whether Google answers a SearXNG instance depends on that instance's IP address; home connections fare better than cloud servers.
+`actors/my-actor/main.js`
+
+```js
+export default async function main({ input, log, signal, pushData, setValue, reportStats }) {
+  log.info(`Working on ${input.query}`);
+  pushData({ query: input.query, answer: 42 }); // one row, or an array of rows
+  reportStats({ pagesDone: 1 });
+}
+```
+
+`actors/pubmed-search` is a complete example that calls an API. Inside an actor you can use the crawler directly: `import { Crawler } from '../../src/engine/crawler.js'`.
 
 ## Good to know
 
-- **Protected sites.** Sites behind strong bot protection (Cloudflare blocks, DataDome, some publishers) refuse a plain browser, more so from cloud servers than from home connections. Dan Crawl does not try to disguise itself. It fails fast, marks the result `blocked`, and you can route it through a residential proxy with `DANCRAWL_PROXY`.
-- **Search.** With nothing configured, search uses DuckDuckGo's HTML page. It needs no key but sometimes refuses cloud or high-volume IPs.
-- **PDFs.** Text PDFs are read with their structure. Scanned PDFs have no text to read (no OCR), and tables inside PDFs come out as plain lines.
-- **Research tools.** They call Europe PMC, ClinicalTrials.gov and arXiv through their public APIs. `paper_read` returns the whole text only for open-access papers; for the rest it returns the abstract and the links where the paper can be read. Calls to arXiv are spaced three seconds apart, as arXiv asks.
-- **Be a good guest.** `crawl` obeys `robots.txt` and pauses between requests by default. Check a site's terms before scraping it at scale.
-- **Keep the API private.** It binds to localhost. If you expose it, set `DANCRAWL_API_KEY`. The private-address guard is a safety net, not a firewall.
+- **Protected sites.** Sites behind strong bot protection refuse a plain browser, more so from cloud servers than from home connections. Dan Crawl does not try to disguise itself. It fails fast, marks the result `blocked`, and you can route it through a proxy.
+- **Research tools.** `paper_read` returns the whole text only for open-access papers; for the rest it returns the abstract and the links where the paper can be read. Calls to arXiv are spaced three seconds apart, as arXiv asks.
+- **PDFs.** Text PDFs are read with their structure. Scanned PDFs have no text to read (no OCR).
+- **Safety when Claude drives.** Web pages can contain text written to steer an AI. Started by Claude or on a public address, Dan Crawl refuses to fetch localhost and private-network addresses, and the tools tell Claude to treat scraped text as data, not instructions.
+- **Good manners.** Crawls respect `robots.txt`, honor `Crawl-delay`, and slow down when a site asks. Check a site's terms before collecting from it at scale.
+
+## Where things live
+
+```
+src/                reading: scrape, extract, browser, cache, map, search, pdf
+src/sources/        research: papers, trials, arxiv
+src/engine/         the fast crawler: fetcher, queues, robots, sitemaps, selector extraction
+src/platform/       runs, storage, saved sites, schedules, the server, the crawl tools for Claude
+src/mcp.js          the one MCP server (all 19 tools)
+actors/             site-crawler, pubmed-search, and yours
+public/index.html   the dashboard (one file, no build step)
+bench/              benchmarks
+test/               77 tests
+```
 
 ## Tests
 
@@ -338,7 +381,7 @@ Whether Google answers a SearXNG instance depends on that instance's IP address;
 npm test
 ```
 
-46 tests against a local practice website and stand-in data services: static and JavaScript pages, late-loading content, PDFs, tables, caching, batch scraping, robots.txt, the search engines (against stand-in servers), the research tools, the HTTP API and the MCP server (local and remote).
+77 tests, all against local practice sites and stand-in data services, so they need no internet: reading (static and JavaScript pages, late-loading content, PDFs, tables, caching), structured data, search, the research tools, the crawl engine, the platform and its API, and the Claude tools over both connection types.
 
 ## Licence
 
@@ -346,4 +389,4 @@ MIT. See [LICENSE](LICENSE).
 
 ## Built on
 
-[Playwright](https://playwright.dev) (browser), [linkedom](https://github.com/WebReflection/linkedom) (HTML parsing), [Turndown](https://github.com/mixmark-io/turndown) (HTML to markdown), [unpdf](https://github.com/unjs/unpdf) (PDF text), [Europe PMC](https://europepmc.org/RestfulWebService), [ClinicalTrials.gov](https://clinicaltrials.gov/data-api/api) and [arXiv](https://info.arxiv.org/help/api/index.html) (research data), [robots-parser](https://github.com/samclarke/robots-parser), and the [MCP SDK](https://github.com/modelcontextprotocol/typescript-sdk). All open source.
+[Playwright](https://playwright.dev) (browser), [linkedom](https://github.com/WebReflection/linkedom) and [cheerio](https://cheerio.js.org) (HTML parsing), [Turndown](https://github.com/mixmark-io/turndown) (HTML to markdown), [undici](https://undici.nodejs.org) (HTTP), [unpdf](https://github.com/unjs/unpdf) (PDF text), [Europe PMC](https://europepmc.org/RestfulWebService), [ClinicalTrials.gov](https://clinicaltrials.gov/data-api/api) and [arXiv](https://info.arxiv.org/help/api/index.html) (research data), [robots-parser](https://github.com/samclarke/robots-parser), and the [MCP SDK](https://github.com/modelcontextprotocol/typescript-sdk). All open source.

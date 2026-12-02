@@ -7,7 +7,7 @@ import { USER_AGENT, InputError, assertPublicUrl, toUrl } from './util.js';
 
 const MAX_BYTES = 15 * 1024 * 1024;
 const MAX_PDF_BYTES = 60 * 1024 * 1024;
-const FORMATS = ['markdown', 'html', 'rawHtml', 'links', 'screenshot'];
+const FORMATS = ['markdown', 'html', 'rawHtml', 'links', 'screenshot', 'jsonLd'];
 
 const isHtml = (type) => /html|xhtml/i.test(type) || type === '';
 const isText = (type) => /^text\/|json|xml|javascript|yaml|csv/i.test(type);
@@ -118,7 +118,9 @@ const defaultMaxAge = () => Number(process.env.DANCRAWL_MAX_AGE_MS) || 0;
  *
  * @param {string} input URL (scheme optional).
  * @param {object} [options]
- * @param {string[]} [options.formats]        Any of markdown, html, rawHtml, links, screenshot. Default ["markdown"].
+ * @param {string[]} [options.formats]        Any of markdown, html, rawHtml, links, screenshot, jsonLd. Default ["markdown"].
+ * @param {object}   [options.fields]         Structured data: name -> CSS selector, e.g. { price: ".price", image: "img.main@src" }.
+ * @param {object}   [options.items]          One row per repeating element: { selector: ".product", fields: { name: "h3" } }.
  * @param {boolean}  [options.onlyMainContent] Drop navigation, footers, sidebars. Default true.
  * @param {boolean}  [options.images]         Keep images in the markdown. Default true.
  * @param {'auto'|'always'|'never'} [options.render] When to use the browser. Default "auto".
@@ -138,12 +140,19 @@ export async function scrape(input, options = {}) {
     timeout = 30000,
     maxAge = defaultMaxAge(),
     allowPrivate = true,
+    fields,
+    items,
   } = options;
 
   if (!Array.isArray(formats)) throw new InputError('formats must be a list, for example ["markdown", "links"]');
   const unknown = formats.filter((format) => !FORMATS.includes(format));
   if (unknown.length) throw new InputError(`Unknown format "${unknown[0]}". Use: ${FORMATS.join(', ')}`);
   if (!['auto', 'always', 'never'].includes(mode)) throw new InputError('render must be auto, always or never');
+  const isMap = (value) => value && typeof value === 'object' && !Array.isArray(value);
+  if (fields !== undefined && !isMap(fields)) throw new InputError('fields must be an object such as {"price": ".price"}');
+  if (items !== undefined && !(isMap(items) && typeof items.selector === 'string' && isMap(items.fields))) {
+    throw new InputError('items must look like {"selector": ".product", "fields": {"name": "h3"}}');
+  }
 
   const url = toUrl(input).href;
   const guard = allowPrivate ? undefined : assertPublicUrl;
@@ -201,7 +210,23 @@ export async function scrape(input, options = {}) {
   if (!hit && page.status === 200) await writeCache(cacheKey, page);
   timing.totalMs = Math.round(performance.now() - started);
 
+  // Structured data by CSS selector, read from the complete page (before menus and scripts are stripped).
+  let picked = null;
+  if ((fields || items || formats.includes('jsonLd')) && page.body && isHtml(page.contentType)) {
+    const { extractPage, parseHtml } = await import('./engine/extract.js');
+    const { record, rows } = extractPage(parseHtml(page.body), {
+      url: page.finalUrl,
+      formats: formats.includes('jsonLd') ? ['jsonLd'] : [],
+      fields,
+      items,
+    });
+    picked = { record, rows };
+  }
+
   const result = {};
+  if (fields) result.fields = Object.fromEntries(Object.keys(fields).map((name) => [name, picked?.record[name] ?? null]));
+  if (items) result.items = picked?.rows ?? [];
+  if (formats.includes('jsonLd')) result.jsonLd = picked?.record.jsonLd ?? [];
   if (formats.includes('markdown')) result.markdown = extracted.markdown;
   if (formats.includes('html')) result.html = extracted.html;
   if (formats.includes('rawHtml')) result.rawHtml = page.body ?? '';
@@ -213,6 +238,7 @@ export async function scrape(input, options = {}) {
     url: page.finalUrl,
     statusCode: page.status,
     rendered: page.rendered,
+    ...(extracted.metadata.warning ? { warning: extracted.metadata.warning } : {}),
     ...(refusal(page, extracted) ? { blocked: true, warning: refusal(page, extracted) } : {}),
     ...(cachedAt ? { cached: true, cachedAt: new Date(cachedAt).toISOString() } : {}),
     timing,

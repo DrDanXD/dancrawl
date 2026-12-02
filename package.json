@@ -1,28 +1,31 @@
 {
   "name": "dancrawl",
-  "version": "0.3.0",
-  "description": "Self-hosted web scraper and research toolkit for AI: any website or PDF as clean markdown, plus structured search of papers, clinical trials and arXiv. CLI + HTTP API + MCP server.",
+  "version": "1.0.0",
+  "description": "Dan Crawl: your own web reading, crawling and research toolkit for AI. Any page or PDF as clean markdown, fast site crawls into datasets, structured data by CSS selector, saved sites, schedules, a dashboard, and structured search of papers, clinical trials and arXiv. CLI + API + MCP server.",
   "type": "module",
   "private": true,
   "bin": {
     "dancrawl": "src/cli.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20.11"
   },
   "scripts": {
     "start": "node src/cli.js serve",
     "mcp": "node src/cli.js mcp",
     "test": "node --test test/*.test.js",
-    "bench": "node bench/bench.js"
+    "bench": "node bench/bench.js",
+    "bench:crawl": "node bench/engine.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
+    "cheerio": "1.2.0",
     "linkedom": "0.18.15",
     "playwright": "1.63.0",
     "robots-parser": "3.1.2",
     "turndown": "7.2.5",
     "turndown-plugin-gfm": "1.0.2",
+    "undici": "7.30.3",
     "unpdf": "2.2.3",
     "zod": "4.6.7"
   },
