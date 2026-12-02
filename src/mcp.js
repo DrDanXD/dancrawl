@@ -134,7 +134,9 @@ export function createMcpServer() {
       try {
         const results = await search(query, { limit, scrape: withContent, engine, images: false, maxAge, allowPrivate });
         if (!results.length) return text('No results.');
+        const note = results.note ? `Note: ${results.note}\n\n` : '';
         return text(
+          note +
           results
             .map((result, index) => {
               const head = `${index + 1}. ${result.title}\n${result.url}\n${result.description}`;

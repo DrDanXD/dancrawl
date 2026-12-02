@@ -132,12 +132,29 @@ const rowsOf = (table) => {
 const cellsOf = (row) => [...row.children].filter((cell) => cell.tagName === 'TD' || cell.tagName === 'TH');
 
 /**
- * Markdown tables need a header row, and many HTML tables are only there for
- * layout. Unwrap layout tables into plain blocks and give data tables a header,
- * so nothing falls through to the output as raw HTML.
+ * Make every table something markdown can express, so none falls through as raw HTML.
+ *  - A caption becomes a bold line above the table.
+ *  - Layout tables (one column, one row, nested, or marked as presentation) become plain blocks.
+ *  - Data tables get a proper header section, padded to the table's full width.
  */
 function normalizeTables(doc) {
   for (const table of [...doc.querySelectorAll('table')].reverse()) {
+    const caption = [...table.children].find((node) => node.tagName === 'CAPTION');
+    if (caption) {
+      if (caption.textContent.trim()) {
+        const line = doc.createElement('p');
+        const strong = doc.createElement('strong');
+        strong.append(...caption.childNodes);
+        line.append(strong);
+        table.before(line);
+      }
+      caption.remove();
+    }
+
+    // Rows that hold nothing (a picture that was dropped, a spacer) only add empty lines.
+    for (const row of rowsOf(table)) {
+      if (!row.textContent.trim() && !row.querySelector('img')) row.remove();
+    }
     const rows = rowsOf(table);
     const columns = Math.max(0, ...rows.map((row) => cellsOf(row).length));
     const isLayout =
@@ -155,13 +172,24 @@ function normalizeTables(doc) {
         }
       }
       table.replaceWith(block);
-    } else if (!cellsOf(rows[0]).every((cell) => cell.tagName === 'TH')) {
-      for (const cell of cellsOf(rows[0])) {
-        const heading = doc.createElement('th');
-        heading.append(...cell.childNodes);
-        cell.replaceWith(heading);
-      }
+      continue;
     }
+
+    // The first row is the header. Markdown needs it in its own section, as wide as the table.
+    const [first, ...rest] = rows;
+    for (const cell of cellsOf(first)) {
+      if (cell.tagName === 'TH') continue;
+      const heading = doc.createElement('th');
+      heading.append(...cell.childNodes);
+      cell.replaceWith(heading);
+    }
+    for (let width = cellsOf(first).length; width < columns; width++) first.append(doc.createElement('th'));
+    const head = doc.createElement('thead');
+    const body = doc.createElement('tbody');
+    head.append(first);
+    body.append(...rest);
+    while (table.firstChild) table.firstChild.remove();
+    table.append(head, body);
   }
 }
 

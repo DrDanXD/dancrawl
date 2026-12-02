@@ -41,7 +41,7 @@ Options
   --delay <ms>       crawl: pause before each request (default 200)
   --filter <text>    map: keep only URLs containing this text
   --scrape           search: also fetch every result as markdown
-  --engine <name>    search: duckduckgo | google | searxng (default: picked from your settings)
+  --engine <name>    search: auto | duckduckgo | bing | google | searxng (default: picked from your settings)
   --from <year>, --to <year>   papers: publication years
   --open-access      papers: only papers anyone may read in full
   --preprints <x>    papers: only | exclude
@@ -281,6 +281,7 @@ async function main() {
       scrape: flags.scrape,
       engine: flags.engine,
     });
+    if (results.note) note(`Note: ${results.note}`);
     if (flags.json) return print(results);
     return print(
       results

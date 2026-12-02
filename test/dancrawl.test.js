@@ -9,7 +9,7 @@ import { clearCache } from '../src/cache.js';
 import { map } from '../src/map.js';
 import { crawl } from '../src/crawl.js';
 import http from 'node:http';
-import { parseDuckDuckGo, search } from '../src/search.js';
+import { parseBing, parseDuckDuckGo, search } from '../src/search.js';
 import { createServer } from '../src/server.js';
 import { closeBrowser } from '../src/browser.js';
 import { startFixture } from './fixture.js';
@@ -84,6 +84,22 @@ describe('scrape', () => {
     assert.ok(!markdown.includes('<table'), 'no raw HTML tables');
 
     const { extract } = await import('../src/extract.js');
+    // A caption used to make the whole table fall through as raw HTML (Wikipedia infoboxes).
+    const info = extract(
+      `<main><table class="infobox"><caption>Sirolimus</caption><tbody>
+         <tr><td colspan="2"><img src="/s.png" alt="structure"></td></tr>
+         <tr><th colspan="2">Clinical data</th></tr>
+         <tr><th>Trade names</th><td>Rapamune</td></tr><tr><th>Routes</th><td>By mouth</td></tr></tbody></table>
+       <table><caption></caption><thead><tr><td>A</td><td>B</td></tr></thead><tr><td>1</td><td>2</td></tr></table></main>`,
+      'https://example.com/',
+      { images: false },
+    ).markdown;
+    assert.ok(!info.includes('<table') && !info.includes('<caption'), info);
+    assert.ok(info.includes('**Sirolimus**'), 'the caption becomes a bold line');
+    assert.ok(info.includes('| Trade names | Rapamune |') && info.includes('| Routes | By mouth |'));
+    assert.ok(info.includes('| Clinical data |  |\n| --- | --- |\n| Trade names | Rapamune |'), 'empty rows go, and the header row is padded to the full width');
+    assert.ok(info.includes('| A | B |\n| --- | --- |\n| 1 | 2 |'));
+
     const cells = extract(
       '<main><table><tr><th>Key</th><th>Value</th></tr><tr><td>DOI</td><td><p>10.1000/x</p><p>via DataCite</p></td></tr><tr><td>a|b</td><td>c</td></tr></table></main>',
       'https://example.com/',
@@ -317,6 +333,77 @@ describe('search', () => {
   });
 });
 
+describe('search without a key', () => {
+  const BING = `<ol id="b_results">
+    <li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&&p=abc&u=a1${Buffer.from('https://hippocraticai.com/').toString('base64url')}&ntb=1">Hippocratic AI | Safest
+      Generative AI</a></h2><div class="b_caption"><p class="b_lineclamp2">Hippocratic AI builds agents. Over 180 million …Read more</p></div></li>
+    <li class="b_algo"><h2><a href="https://example.org/direct">Direct link</a></h2><p class="b_lineclamp3">Snippet two.</p></li>
+    <li class="b_algo"><h2>No link here</h2></li></ol>`;
+  const DUCK = '<div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fduck.example%2F">Duck result</a><a class="result__snippet">From DuckDuckGo.</a></div>';
+  const KEYS = ['SEARCH_ENGINE', 'SERPER_API_KEY', 'SEARXNG_URL', 'BING_URL', 'DUCKDUCKGO_URL'];
+  let saved;
+  let fake;
+  let duckMode = 'ok';
+
+  before(async () => {
+    saved = Object.fromEntries(KEYS.map((key) => [key, process.env[key]]));
+    const server = http.createServer((request, response) => {
+      const { pathname } = new URL(request.url, 'http://fake');
+      response.setHeader('content-type', 'text/html');
+      if (pathname === '/bing') return response.end(BING);
+      if (pathname === '/bing-empty') return response.end('<html><body>nothing</body></html>');
+      if (duckMode === 'refuse') return response.writeHead(202).end('<html>anomaly detected</html>');
+      if (duckMode === 'hang') return undefined; // never answers, like a blocked connection
+      return response.end(DUCK);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    fake = { server, base: `http://127.0.0.1:${server.address().port}` };
+    for (const key of KEYS) delete process.env[key];
+    process.env.BING_URL = `${fake.base}/bing`;
+    process.env.DUCKDUCKGO_URL = `${fake.base}/duck`;
+  });
+  after(() => {
+    for (const key of KEYS) saved[key] === undefined ? delete process.env[key] : (process.env[key] = saved[key]);
+    fake.server.closeAllConnections?.();
+    fake.server.close();
+  });
+
+  test('reads Bing results and unwraps its links', () => {
+    assert.deepEqual(parseBing(BING), [
+      { title: 'Hippocratic AI | Safest Generative AI', url: 'https://hippocraticai.com/', description: 'Hippocratic AI builds agents. Over 180 million…' },
+      { title: 'Direct link', url: 'https://example.org/direct', description: 'Snippet two.' },
+    ]);
+  });
+
+  test('uses DuckDuckGo when it answers, and Bing when it refuses or hangs', async () => {
+    duckMode = 'ok';
+    assert.equal((await search('hippocratic ai'))[0].url, 'https://duck.example/');
+
+    assert.equal((await search('hippocratic ai')).note, undefined, 'no note when the first choice answered');
+
+    duckMode = 'refuse'; // what cloud servers get
+    const fallback = await search('hippocratic ai');
+    assert.equal(fallback[0].url, 'https://hippocraticai.com/');
+    assert.equal(fallback.engine, 'bing');
+    assert.match(fallback.note, /Bing results.*SERPER_API_KEY/, 'the answer says it came from the fallback');
+
+    duckMode = 'hang'; // the "fetch failed" case: the answer must still come, and within a few seconds
+    const started = Date.now();
+    const results = await search('hippocratic ai', { limit: 1 });
+    assert.deepEqual(results.map((result) => result.url), ['https://hippocraticai.com/']);
+    assert.ok(Date.now() - started < 6000, `took ${Date.now() - started} ms`);
+
+    assert.equal((await search('x', { engine: 'bing' })).length, 2);
+  });
+
+  test('says what failed when no engine answers', async () => {
+    duckMode = 'refuse';
+    process.env.BING_URL = `${fake.base}/bing-empty`;
+    await assert.rejects(search('x'), /Search failed\. Bing: .*DuckDuckGo: .*SERPER_API_KEY/);
+    process.env.BING_URL = `${fake.base}/bing`;
+  });
+});
+
 describe('search engines', () => {
   const KEYS = ['SEARCH_ENGINE', 'SERPER_API_KEY', 'SERPER_URL', 'SEARXNG_URL', 'SEARXNG_ENGINES'];
   let saved;
@@ -401,7 +488,7 @@ describe('search engines', () => {
     configure({});
     await assert.rejects(search('x', { engine: 'google' }), /SERPER_API_KEY .* or SEARXNG_URL/);
     await assert.rejects(search('x', { engine: 'searxng' }), /Set SEARXNG_URL/);
-    await assert.rejects(search('x', { engine: 'bing' }), /Unknown search engine "bing"/);
+    await assert.rejects(search('x', { engine: 'yahoo' }), /Unknown search engine "yahoo"/);
     await assert.rejects(search('   '), /A search query is required/);
   });
 });
