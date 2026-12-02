@@ -1,7 +1,7 @@
 {
   "name": "dancrawl",
-  "version": "0.2.0",
-  "description": "Your own web scraper inside Claude: turn any web page or PDF into clean markdown, map and crawl sites, and search the web. No API key, no credits.",
+  "version": "0.3.0",
+  "description": "Dan Crawl: read any web page or PDF as clean markdown, map and crawl sites, search the web, and search papers, preprints, clinical trials and arXiv with structured results. No API key, no credits.",
   "mcpServers": {
     "dancrawl": {
       "command": "node",

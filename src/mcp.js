@@ -7,6 +7,10 @@ import { scrape } from './scrape.js';
 import { map } from './map.js';
 import { crawl } from './crawl.js';
 import { ENGINES, search } from './search.js';
+import { getPaper, searchPapers } from './sources/papers.js';
+import { getTrial, searchTrials } from './sources/trials.js';
+import { searchArxiv } from './sources/arxiv.js';
+import { formatArxiv, formatPaper, formatPapers, formatTrial, formatTrials } from './sources/format.js';
 
 const allowPrivate = process.env.DANCRAWL_ALLOW_PRIVATE === '1';
 // Agents often re-read a page within one task; serve repeats from memory for ten minutes.
@@ -26,9 +30,12 @@ const pageBlock = (page, maxChars) =>
 
 /** Model Context Protocol server: gives Claude and other AI agents scrape, map, crawl and search tools. */
 export function createMcpServer() {
-  const server = new McpServer({ name: 'dancrawl', version: '0.2.0' });
+  const server = new McpServer({ name: 'dancrawl', version: '0.3.0' });
+  // Every tool only reads from the outside world; saying so lets clients ask for less confirmation.
+  const register = (name, config, handler) =>
+    server.registerTool(name, { ...config, annotations: { readOnlyHint: true, openWorldHint: true } }, handler);
 
-  server.registerTool(
+  register(
     'scrape',
     {
       title: 'Scrape a web page',
@@ -61,7 +68,7 @@ export function createMcpServer() {
     },
   );
 
-  server.registerTool(
+  register(
     'map',
     {
       title: 'List the URLs of a website',
@@ -82,7 +89,7 @@ export function createMcpServer() {
     },
   );
 
-  server.registerTool(
+  register(
     'crawl',
     {
       title: 'Crawl a website',
@@ -110,7 +117,7 @@ export function createMcpServer() {
     },
   );
 
-  server.registerTool(
+  register(
     'search',
     {
       title: 'Search the web',
@@ -135,6 +142,122 @@ export function createMcpServer() {
             })
             .join(withContent ? '\n\n---\n\n' : '\n\n'),
         );
+      } catch (error) {
+        return failure(error);
+      }
+    },
+  );
+
+  // ---- Research sources: structured results from official data services, no scraping involved ----
+
+  register(
+    'papers_search',
+    {
+      title: 'Search papers and preprints',
+      description:
+        'Search biomedical and life-science literature: PubMed, PubMed Central and preprint servers such as bioRxiv and medRxiv (through Europe PMC). Returns titles, authors, dates, DOIs, citation counts and abstracts. Use paper_read for the full text.',
+      inputSchema: {
+        query: z.string().describe('Plain words, or field syntax such as AUTH:"Wyss-Coray T", TITLE:rapamycin, ABSTRACT:"brain age".'),
+        limit: z.number().int().min(1).max(50).optional().describe('Max results (default 10).'),
+        fromYear: z.number().int().optional().describe('Earliest publication year.'),
+        toYear: z.number().int().optional().describe('Latest publication year.'),
+        openAccess: z.boolean().optional().describe('Only papers whose full text anyone may read.'),
+        preprints: z.enum(['only', 'exclude']).optional().describe('Only preprints, or no preprints. Leave out for both.'),
+        sort: z.enum(['relevance', 'date', 'cited']).optional().describe('Default relevance. "date" is newest first, "cited" is most cited first.'),
+        abstractChars: z.number().int().min(0).max(5000).optional().describe('Cut each abstract after this many characters (default 700, 0 for none).'),
+      },
+    },
+    async ({ query, limit, fromYear, toYear, openAccess, preprints, sort, abstractChars }) => {
+      try {
+        const found = await searchPapers(query, { limit, from: fromYear, to: toYear, openAccess, preprints, sort, maxAge });
+        return text(formatPapers(found, { abstractChars }));
+      } catch (error) {
+        return failure(error);
+      }
+    },
+  );
+
+  register(
+    'paper_read',
+    {
+      title: 'Read a paper',
+      description:
+        'Get one paper by DOI, PMID, PMCID or link: details, abstract, where to read it, and the complete text as structured markdown when the paper is open access.',
+      inputSchema: {
+        paper: z.string().describe('DOI, PMID, PMCID, Europe PMC preprint id (PPR...), or a link containing one.'),
+        fullText: z.boolean().optional().describe('Fetch the full text when available (default true).'),
+        references: z.boolean().optional().describe('Include the reference list (default false).'),
+        maxChars: z.number().int().min(1000).optional().describe('Cut the full text after this many characters (default 50000).'),
+      },
+    },
+    async ({ paper, fullText, references, maxChars }) => {
+      try {
+        return text(formatPaper(await getPaper(paper, { fullText, references, maxAge }), { maxChars }));
+      } catch (error) {
+        return failure(error);
+      }
+    },
+  );
+
+  register(
+    'trials_search',
+    {
+      title: 'Search clinical trials',
+      description:
+        'Search ClinicalTrials.gov. Returns each trial with its NCT number, status, phase, conditions, interventions, sponsor, size and dates. Give at least one of query, condition, intervention.',
+      inputSchema: {
+        query: z.string().optional().describe('Free text: sponsor, outcome, anything.'),
+        condition: z.string().optional().describe('Disease or condition, e.g. "Alzheimer Disease".'),
+        intervention: z.string().optional().describe('Drug, device or procedure, e.g. "rapamycin".'),
+        status: z.array(z.string()).optional().describe('Any of RECRUITING, NOT_YET_RECRUITING, ENROLLING_BY_INVITATION, ACTIVE_NOT_RECRUITING, COMPLETED, SUSPENDED, TERMINATED, WITHDRAWN, UNKNOWN.'),
+        phase: z.array(z.number().int().min(0).max(4)).optional().describe('Phases to include: 1, 2, 3, 4, or 0 for early phase 1.'),
+        sort: z.enum(['relevance', 'updated', 'started']).optional().describe('Default relevance.'),
+        limit: z.number().int().min(1).max(50).optional().describe('Max results (default 10).'),
+        pageToken: z.string().optional().describe('Token from a previous answer, for the next page.'),
+      },
+    },
+    async (input) => {
+      try {
+        return text(formatTrials(await searchTrials({ ...input, maxAge })));
+      } catch (error) {
+        return failure(error);
+      }
+    },
+  );
+
+  register(
+    'trial_read',
+    {
+      title: 'Read a clinical trial',
+      description: 'Full record of one trial from ClinicalTrials.gov: design, arms, interventions, outcomes, who can join, and sites.',
+      inputSchema: { trial: z.string().describe('NCT number such as NCT04629495, or a link containing one.') },
+    },
+    async ({ trial }) => {
+      try {
+        return text(formatTrial(await getTrial(trial, { maxAge })));
+      } catch (error) {
+        return failure(error);
+      }
+    },
+  );
+
+  register(
+    'arxiv_search',
+    {
+      title: 'Search arXiv',
+      description:
+        'Search arXiv preprints (AI, computer science, physics, maths, quantitative biology). Returns titles, authors, dates, categories, abstracts and PDF links. To read a paper, call scrape on its PDF link.',
+      inputSchema: {
+        query: z.string().describe('Plain words (all must appear), quoted phrases, or arXiv syntax such as ti:"sleep staging" or au:hinton.'),
+        category: z.string().optional().describe('arXiv category, e.g. cs.LG, cs.AI, q-bio.NC, eess.SP.'),
+        sort: z.enum(['relevance', 'date']).optional().describe('Default relevance. "date" is newest first.'),
+        limit: z.number().int().min(1).max(50).optional().describe('Max results (default 10).'),
+        abstractChars: z.number().int().min(0).max(5000).optional().describe('Cut each abstract after this many characters (default 700, 0 for none).'),
+      },
+    },
+    async ({ query, category, sort, limit, abstractChars }) => {
+      try {
+        return text(formatArxiv(await searchArxiv(query, { category, sort, limit, maxAge }), { abstractChars }));
       } catch (error) {
         return failure(error);
       }

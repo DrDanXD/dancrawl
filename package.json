@@ -1,7 +1,7 @@
 {
   "name": "dancrawl",
-  "version": "0.2.0",
-  "description": "Self-hosted web scraper for AI: turn any website or PDF into clean markdown. Scrape, map, crawl, search. CLI + HTTP API + MCP server.",
+  "version": "0.3.0",
+  "description": "Self-hosted web scraper and research toolkit for AI: any website or PDF as clean markdown, plus structured search of papers, clinical trials and arXiv. CLI + HTTP API + MCP server.",
   "type": "module",
   "private": true,
   "bin": {

@@ -1,6 +1,8 @@
 # Dan Crawl
 
-Turn any website or PDF into clean markdown for AI. Runs on your own machine. No subscription, no API key, no per-page credits.
+One connector for reading the web and searching research. It turns any website or PDF into clean markdown for AI, and it has ready-made tools that return structured results from papers, preprints, clinical trials and arXiv. It runs on your own machine or your own server. No subscription, no API key, no per-page credits.
+
+**Read anything**
 
 | Tool | What it does |
 | --- | --- |
@@ -9,7 +11,17 @@ Turn any website or PDF into clean markdown for AI. Runs on your own machine. No
 | `crawl` | Follow links across a site and scrape each page |
 | `search` | Search the web, optionally scrape every result |
 
-Use them from the **command line**, an **HTTP API**, or as an **MCP server** inside Claude and other AI agents.
+**Research sources** (official data services, so nothing is blocked and nothing is guessed)
+
+| Tool | What it does | Source |
+| --- | --- | --- |
+| `papers_search` | Search papers and preprints with filters for year, open access, preprints; sort by relevance, date or citations | Europe PMC (PubMed, PubMed Central, bioRxiv, medRxiv and more) |
+| `paper_read` | One paper by DOI, PMID, PMCID or link: details, abstract, and the whole text as structured markdown when it is open access | Europe PMC |
+| `trials_search` | Search clinical trials by condition, intervention, status and phase | ClinicalTrials.gov |
+| `trial_read` | One trial in full: design, arms, outcomes, who can join, sites | ClinicalTrials.gov |
+| `arxiv_search` | Search arXiv (AI, computer science, physics, quantitative biology) | arXiv |
+
+Use them from the **command line**, as an **MCP server** inside Claude and other AI agents, or (for the four reading tools) an **HTTP API**.
 
 ## Install
 
@@ -49,6 +61,28 @@ node src/cli.js crawl https://quotes.toscrape.com --limit 10 --out ./pages
 node src/cli.js search "brain aging biomarkers" --limit 5
 ```
 
+Research commands:
+
+```bash
+node src/cli.js papers '"brain age" MRI' --from 2024 --sort cited --limit 5
+```
+
+```bash
+node src/cli.js paper 10.1038/s41586-023-06802-1 --out paper.md
+```
+
+```bash
+node src/cli.js trials --condition "Alzheimer Disease" --intervention rapamycin --status recruiting
+```
+
+```bash
+node src/cli.js trial NCT04629495
+```
+
+```bash
+node src/cli.js arxiv "brain computer interface" --category q-bio.NC --sort date
+```
+
 Useful options: `--json`, `--links`, `--no-images` (fewer tokens), `--max-age 3600` (reuse a copy up to an hour old), `--screenshot shot.png`, `--render always`, `--include '^/docs/'`. `node src/cli.js --help` lists them all.
 
 ## HTTP API
@@ -81,7 +115,7 @@ Every result carries `metadata.timing` (where the time went), `metadata.rendered
 
 ## Install in Claude
 
-The agent gets four tools: `scrape`, `map`, `crawl` and `search`. Images are left out by default to save tokens, and a page read twice within ten minutes is served from memory.
+The agent gets nine tools: the four reading tools and the five research tools above. Images are left out by default to save tokens, and a page read twice within ten minutes is served from memory.
 
 Pick the route that matches where you use Claude.
 
@@ -294,6 +328,7 @@ Whether Google answers a SearXNG instance depends on that instance's IP address;
 - **Protected sites.** Sites behind strong bot protection (Cloudflare blocks, DataDome, some publishers) refuse a plain browser, more so from cloud servers than from home connections. Dan Crawl does not try to disguise itself. It fails fast, marks the result `blocked`, and you can route it through a residential proxy with `DANCRAWL_PROXY`.
 - **Search.** With nothing configured, search uses DuckDuckGo's HTML page. It needs no key but sometimes refuses cloud or high-volume IPs.
 - **PDFs.** Text PDFs are read with their structure. Scanned PDFs have no text to read (no OCR), and tables inside PDFs come out as plain lines.
+- **Research tools.** They call Europe PMC, ClinicalTrials.gov and arXiv through their public APIs. `paper_read` returns the whole text only for open-access papers; for the rest it returns the abstract and the links where the paper can be read. Calls to arXiv are spaced three seconds apart, as arXiv asks.
 - **Be a good guest.** `crawl` obeys `robots.txt` and pauses between requests by default. Check a site's terms before scraping it at scale.
 - **Keep the API private.** It binds to localhost. If you expose it, set `DANCRAWL_API_KEY`. The private-address guard is a safety net, not a firewall.
 
@@ -303,7 +338,7 @@ Whether Google answers a SearXNG instance depends on that instance's IP address;
 npm test
 ```
 
-41 tests against a local practice website: static and JavaScript pages, late-loading content, PDFs, tables, caching, batch scraping, robots.txt, the search engines (against stand-in servers), the HTTP API and the MCP server (local and remote).
+46 tests against a local practice website and stand-in data services: static and JavaScript pages, late-loading content, PDFs, tables, caching, batch scraping, robots.txt, the search engines (against stand-in servers), the research tools, the HTTP API and the MCP server (local and remote).
 
 ## Licence
 
@@ -311,4 +346,4 @@ MIT. See [LICENSE](LICENSE).
 
 ## Built on
 
-[Playwright](https://playwright.dev) (browser), [linkedom](https://github.com/WebReflection/linkedom) (HTML parsing), [Turndown](https://github.com/mixmark-io/turndown) (HTML to markdown), [unpdf](https://github.com/unjs/unpdf) (PDF text), [robots-parser](https://github.com/samclarke/robots-parser), and the [MCP SDK](https://github.com/modelcontextprotocol/typescript-sdk). All open source.
+[Playwright](https://playwright.dev) (browser), [linkedom](https://github.com/WebReflection/linkedom) (HTML parsing), [Turndown](https://github.com/mixmark-io/turndown) (HTML to markdown), [unpdf](https://github.com/unjs/unpdf) (PDF text), [Europe PMC](https://europepmc.org/RestfulWebService), [ClinicalTrials.gov](https://clinicaltrials.gov/data-api/api) and [arXiv](https://info.arxiv.org/help/api/index.html) (research data), [robots-parser](https://github.com/samclarke/robots-parser), and the [MCP SDK](https://github.com/modelcontextprotocol/typescript-sdk). All open source.

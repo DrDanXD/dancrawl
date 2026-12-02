@@ -11,6 +11,13 @@ Usage
   dancrawl map <url>         List the URLs of a site
   dancrawl crawl <url>       Follow links, scrape many pages
   dancrawl search "<query>"  Search the web
+
+  dancrawl papers "<query>"  Search papers and preprints (PubMed, bioRxiv, medRxiv ...)
+  dancrawl paper <doi|pmid>   One paper: details, and the full text when it is open access
+  dancrawl trials "<query>"  Search ClinicalTrials.gov
+  dancrawl trial <NCT...>     One trial in full
+  dancrawl arxiv "<query>"   Search arXiv
+
   dancrawl serve             Start the HTTP API (default http://127.0.0.1:3002)
   dancrawl mcp               Start the MCP server (for Claude and other agents)
   dancrawl mcp --http        The same server over HTTP, for a Claude custom connector
@@ -35,6 +42,15 @@ Options
   --filter <text>    map: keep only URLs containing this text
   --scrape           search: also fetch every result as markdown
   --engine <name>    search: duckduckgo | google | searxng (default: picked from your settings)
+  --from <year>, --to <year>   papers: publication years
+  --open-access      papers: only papers anyone may read in full
+  --preprints <x>    papers: only | exclude
+  --sort <x>         papers: relevance | date | cited.  trials: relevance | updated | started.  arxiv: relevance | date
+  --references       paper: include the reference list
+  --condition <x>, --intervention <x>   trials: narrow by disease or by treatment
+  --status <x>       trials: e.g. recruiting (repeatable)
+  --phase <n>        trials: 1-4, or 0 for early phase 1 (repeatable)
+  --category <x>     arxiv: e.g. cs.LG, q-bio.NC
   --port <n>         serve: port (default 3002)
   --host <addr>      serve: address to bind (default 127.0.0.1)
 `;
@@ -61,6 +77,17 @@ const { values: flags, positionals } = parseArgs({
     filter: { type: 'string' },
     scrape: { type: 'boolean' },
     http: { type: 'boolean' },
+    from: { type: 'string' },
+    to: { type: 'string' },
+    'open-access': { type: 'boolean' },
+    preprints: { type: 'string' },
+    sort: { type: 'string' },
+    references: { type: 'boolean' },
+    condition: { type: 'string' },
+    intervention: { type: 'string' },
+    status: { type: 'string', multiple: true },
+    phase: { type: 'string', multiple: true },
+    category: { type: 'string' },
     engine: { type: 'string' },
     port: { type: 'string' },
     host: { type: 'string' },
@@ -128,7 +155,57 @@ async function main() {
     await startMcp();
     return new Promise(() => {});
   }
-  if (!target) throw new Error(`"${command}" needs ${command === 'search' ? 'a query' : 'a URL'}. Run: dancrawl --help`);
+  // Research sources: official data services, structured answers.
+  const words = positionals.slice(1).join(' ');
+  if (command === 'trials') {
+    const { searchTrials } = await import('./sources/trials.js');
+    const { formatTrials } = await import('./sources/format.js');
+    const found = await searchTrials({
+      query: words || undefined,
+      condition: flags.condition,
+      intervention: flags.intervention,
+      status: flags.status,
+      phase: flags.phase,
+      sort: flags.sort,
+      limit: number(flags.limit),
+    });
+    return print(flags.json ? found : formatTrials(found));
+  }
+  if (!target) throw new Error(`"${command}" needs ${['scrape', 'map', 'crawl'].includes(command) ? 'a URL' : 'a query'}. Run: dancrawl --help`);
+  if (command === 'papers') {
+    const { searchPapers } = await import('./sources/papers.js');
+    const { formatPapers } = await import('./sources/format.js');
+    const found = await searchPapers(words, {
+      limit: number(flags.limit),
+      from: number(flags.from),
+      to: number(flags.to),
+      openAccess: flags['open-access'],
+      preprints: flags.preprints,
+      sort: flags.sort,
+    });
+    return print(flags.json ? found : formatPapers(found));
+  }
+  if (command === 'paper') {
+    const { getPaper } = await import('./sources/papers.js');
+    const { formatPaper } = await import('./sources/format.js');
+    const paper = await getPaper(target, { references: flags.references });
+    const output = flags.json ? JSON.stringify(paper, null, 2) : formatPaper(paper, { maxChars: Infinity });
+    if (!flags.out) return print(output);
+    await fs.writeFile(flags.out, `${output}\n`);
+    return note(`Saved to ${flags.out}`);
+  }
+  if (command === 'trial') {
+    const { getTrial } = await import('./sources/trials.js');
+    const { formatTrial } = await import('./sources/format.js');
+    const trial = await getTrial(target);
+    return print(flags.json ? trial : formatTrial(trial));
+  }
+  if (command === 'arxiv') {
+    const { searchArxiv } = await import('./sources/arxiv.js');
+    const { formatArxiv } = await import('./sources/format.js');
+    const found = await searchArxiv(words, { limit: number(flags.limit), sort: flags.sort, category: flags.category });
+    return print(flags.json ? found : formatArxiv(found));
+  }
   // Each command loads only the code it needs, which keeps start-up short.
   const { scrape, scrapeMany } = await import('./scrape.js');
 

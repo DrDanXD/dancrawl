@@ -482,6 +482,250 @@ describe('HTTP API', () => {
   });
 });
 
+describe('research sources', () => {
+  const KEYS = ['DANCRAWL_EPMC_URL', 'DANCRAWL_CTGOV_URL', 'DANCRAWL_ARXIV_URL', 'DANCRAWL_ARXIV_GAP_MS'];
+  const JATS = `<?xml version="1.0"?>
+    <article xmlns:xlink="http://www.w3.org/1999/xlink"><front>
+      <journal-meta><journal-title-group><journal-title>Nature Aging</journal-title></journal-title-group></journal-meta>
+      <article-meta><title-group><article-title>Organ clocks in <italic>plasma</italic></article-title></title-group>
+        <contrib-group><contrib contrib-type="author"><name><surname>Roe</surname><given-names>Jane</given-names></name><xref ref-type="aff">1</xref></contrib>
+          <contrib contrib-type="author"><name><surname>Poe</surname><given-names>Sam</given-names></name></contrib></contrib-group>
+        <pub-date><year>2025</year></pub-date>
+        <abstract><sec><title>Background</title><p>Organs age at different rates.</p></sec><p>We measured it.</p></abstract>
+      </article-meta></front>
+      <body>
+        <sec><title>Results</title>
+          <p>Brain age predicts decline<sup><xref ref-type="bibr">1,2</xref></sup> in <bold>two</bold> cohorts (see <ext-link xlink:href="https://example.org/data">the data</ext-link>).</p>
+          <sec><title>Cohorts</title><p>Included groups:<list list-type="order"><list-item><p>Covance</p></list-item><list-item><p>LonGenity</p></list-item></list></p></sec>
+          <table-wrap><label>Table 1</label><caption><p>Cohort sizes</p></caption>
+            <table><thead><tr><th>Cohort</th><th>N</th></tr></thead><tbody><tr><td>Covance</td><td>1,029</td></tr><tr><td>A|B</td><td>55</td></tr></tbody></table>
+            <table-wrap-foot><p>N is participants.</p></table-wrap-foot></table-wrap>
+          <fig><label>Fig. 1</label><caption><p>Organ age gaps.</p></caption><graphic xlink:href="fig1.jpg"/></fig>
+        </sec>
+        <sec><title>References</title><p>Should be skipped by default.</p></sec>
+      </body>
+      <back><ref-list><ref><mixed-citation>Smith J. Aging. 2020.</mixed-citation></ref><ref><mixed-citation>Lee K. Brains. 2021.</mixed-citation></ref></ref-list></back>
+    </article>`;
+  const epmcRecord = (extra) => ({
+    id: '111', source: 'MED', pmid: '111', pmcid: 'PMC1', doi: '10.1000/open', title: 'Organ clocks in plasma.',
+    authorString: 'Roe J, Poe S.', journalInfo: { journal: { title: 'Nature Aging' } }, pubYear: '2025', firstPublicationDate: '2025-03-01',
+    abstractText: '<h4>Background</h4>Organs age at different rates.<h4>Methods</h4>We measured <i>plasma</i> proteins &amp; more.',
+    isOpenAccess: 'Y', inEPMC: 'Y', citedByCount: 42,
+    fullTextUrlList: { fullTextUrl: [{ availability: 'Open access', documentStyle: 'pdf', site: 'Europe_PMC', url: 'https://europepmc.org/articles/PMC1?pdf=render' }] },
+    ...extra,
+  });
+  const study = {
+    hasResults: true,
+    protocolSection: {
+      identificationModule: { nctId: 'NCT00000001', briefTitle: 'Rapamycin for Memory', officialTitle: 'A Trial of Rapamycin' },
+      statusModule: { overallStatus: 'RECRUITING', startDateStruct: { date: '2025-01-10', type: 'ACTUAL' }, completionDateStruct: { date: '2027-06', type: 'ESTIMATED' }, lastUpdatePostDateStruct: { date: '2026-10-01' } },
+      sponsorCollaboratorsModule: { leadSponsor: { name: 'Example University' }, collaborators: [{ name: 'A Foundation' }] },
+      descriptionModule: { briefSummary: 'Tests rapamycin in older adults.' },
+      conditionsModule: { conditions: ['Mild Cognitive Impairment'] },
+      designModule: { studyType: 'INTERVENTIONAL', phases: ['PHASE2'], enrollmentInfo: { count: 40 }, designInfo: { allocation: 'RANDOMIZED', maskingInfo: { masking: 'DOUBLE' } } },
+      armsInterventionsModule: { armGroups: [{ label: 'Drug arm', type: 'EXPERIMENTAL', interventionNames: ['Drug: Rapamycin'] }], interventions: [{ type: 'DRUG', name: 'Rapamycin', description: '1 mg daily' }] },
+      outcomesModule: { primaryOutcomes: [{ measure: 'Adverse events', timeFrame: '12 months' }] },
+      eligibilityModule: { eligibilityCriteria: 'Inclusion Criteria:\n\n1. Age 55 to 89', minimumAge: '55 Years', maximumAge: '89 Years', sex: 'ALL', healthyVolunteers: false },
+      contactsLocationsModule: { locations: [{ facility: 'Clinic One', city: 'Baltimore', state: 'Maryland', country: 'United States', status: 'RECRUITING' }] },
+    },
+  };
+  const ATOM = `<?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom">
+      <opensearch:totalResults>179</opensearch:totalResults>
+      <entry><id>http://arxiv.org/abs/2611.00001v2</id><updated>2026-11-05T00:00:00Z</updated><published>2026-11-01T10:00:00Z</published>
+        <title>Decoding Speech
+          from EEG</title><summary>  We decode speech.  </summary>
+        <author><name>Ada Roe</name></author><author><name>Bo Poe</name></author>
+        <arxiv:comment>12 pages</arxiv:comment><arxiv:doi>10.1000/arxiv.1</arxiv:doi>
+        <link href="http://arxiv.org/abs/2611.00001v2" rel="alternate" type="text/html"/>
+        <link title="pdf" href="http://arxiv.org/pdf/2611.00001v2" rel="related" type="application/pdf"/>
+        <category term="q-bio.NC"/><category term="cs.LG"/></entry>
+    </feed>`;
+
+  let saved;
+  let fake;
+  const seen = [];
+
+  before(async () => {
+    saved = Object.fromEntries(KEYS.map((key) => [key, process.env[key]]));
+    const server = http.createServer((request, response) => {
+      const url = new URL(request.url, 'http://fake');
+      seen.push({ path: url.pathname, query: Object.fromEntries(url.searchParams) });
+      const send = (status, type, body) => {
+        response.writeHead(status, { 'content-type': type });
+        response.end(typeof body === 'string' ? body : JSON.stringify(body));
+      };
+      const q = url.searchParams.get('query') || '';
+      if (url.pathname === '/epmc/search') {
+        if (q.includes('nothing')) return send(200, 'application/json', { hitCount: 0, resultList: { result: [] } });
+        if (q.includes('EXT_ID:222')) return send(200, 'application/json', { hitCount: 1, resultList: { result: [epmcRecord({ id: '222', pmid: '222', pmcid: undefined, doi: '10.1000/closed', isOpenAccess: 'N', inEPMC: 'N', fullTextUrlList: { fullTextUrl: [{ availability: 'Subscription required', documentStyle: 'doi', site: 'DOI', url: 'https://doi.org/10.1000/closed' }] } })] } });
+        if (q.includes('SRC:PPR')) return send(200, 'application/json', { hitCount: 1, resultList: { result: [epmcRecord({ id: 'PPR9', source: 'PPR', pmid: undefined, pmcid: undefined, inEPMC: 'N', isOpenAccess: 'N', journalInfo: undefined, bookOrReportDetails: { publisher: 'bioRxiv' } })] } });
+        return send(200, 'application/json', { hitCount: 3581, resultList: { result: [epmcRecord({})] } });
+      }
+      if (url.pathname === '/epmc/PMC1/fullTextXML') return send(200, 'application/xml', JATS);
+      if (url.pathname === '/ct/studies') return send(200, 'application/json', { totalCount: 43, nextPageToken: 'NEXT', studies: [study] });
+      if (url.pathname === '/ct/studies/NCT00000001') return send(200, 'application/json', study);
+      if (url.pathname === '/arxiv') return send(200, 'application/atom+xml', ATOM);
+      return send(404, 'application/json', { error: 'not found' });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    fake = { server, base: `http://127.0.0.1:${server.address().port}` };
+    process.env.DANCRAWL_EPMC_URL = `${fake.base}/epmc`;
+    process.env.DANCRAWL_CTGOV_URL = `${fake.base}/ct`;
+    process.env.DANCRAWL_ARXIV_URL = `${fake.base}/arxiv`;
+    process.env.DANCRAWL_ARXIV_GAP_MS = '0';
+  });
+  after(() => {
+    for (const key of KEYS) saved[key] === undefined ? delete process.env[key] : (process.env[key] = saved[key]);
+    fake.server.close();
+  });
+  const last = () => seen.at(-1);
+
+  test('papers: builds the search, cleans the records', async () => {
+    const { searchPapers } = await import('../src/sources/papers.js');
+    const found = await searchPapers('brain aging', { from: 2024, openAccess: true, sort: 'cited', limit: 5 });
+    assert.equal(last().query.query, '(brain aging) AND PUB_YEAR:[2024 TO 3000] AND OPEN_ACCESS:y');
+    assert.equal(last().query.sort, 'CITED desc');
+    assert.equal(last().query.pageSize, '5');
+    assert.equal(last().query.resultType, 'core');
+    assert.equal(found.total, 3581);
+    assert.deepEqual(found.results[0], {
+      title: 'Organ clocks in plasma', authors: 'Roe J, Poe S', journal: 'Nature Aging', date: '2025-03-01',
+      doi: '10.1000/open', pmid: '111', pmcid: 'PMC1', openAccess: true, fullText: true, citedBy: 42,
+      abstract: 'Background: Organs age at different rates. Methods: We measured plasma proteins & more.',
+      url: 'https://europepmc.org/article/MED/111',
+    });
+
+    const preprints = await searchPapers('longevity', { preprints: 'only', sort: 'date' });
+    assert.equal(last().query.query, '(longevity) AND SRC:PPR');
+    assert.equal(last().query.sort, 'P_PDATE_D desc');
+    assert.equal(preprints.results[0].preprint, true);
+    assert.equal(preprints.results[0].journal, 'bioRxiv');
+    assert.equal(preprints.results[0].id, 'PPR9');
+
+    assert.deepEqual(await searchPapers('nothing here'), { total: 0, results: [] });
+    await assert.rejects(searchPapers(' '), /query is required/);
+    await assert.rejects(searchPapers('x', { sort: 'best' }), /sort must be/);
+  });
+
+  test('paper: finds it by DOI, PMID, PMCID or link, and returns open full text as markdown', async () => {
+    const { getPaper } = await import('../src/sources/papers.js');
+    const { formatPaper } = await import('../src/sources/format.js');
+    const paper = await getPaper('https://doi.org/10.1000/open.');
+    assert.equal(seen.find((entry) => entry.query.query?.startsWith('DOI:')).query.query, 'DOI:"10.1000/open"');
+    const md = paper.markdown;
+    assert.ok(md.startsWith('# Organ clocks in plasma\n\nJane Roe, Sam Poe\n\nNature Aging, 2025\n\n## Abstract\n\n### Background\n\nOrgans age at different rates.\n\nWe measured it.\n\n## Results'), md.slice(0, 200));
+    assert.ok(md.includes('## Results\n\nBrain age predicts decline[1,2] in **two** cohorts (see [the data](https://example.org/data)).'));
+    assert.ok(md.includes('### Cohorts\n\nIncluded groups:\n\n1. Covance\n2. LonGenity'));
+    assert.ok(md.includes('**Table 1 Cohort sizes**\n| Cohort | N |\n| --- | --- |\n| Covance | 1,029 |\n| A\\|B | 55 |\nN is participants.'));
+    assert.ok(md.includes('*Fig. 1 Organ age gaps.*'));
+    assert.ok(!md.includes('Should be skipped') && !md.includes('Smith J.'), 'references are left out by default');
+    assert.deepEqual(paper.links, [{ url: 'https://europepmc.org/articles/PMC1?pdf=render', kind: 'pdf', access: 'Open access', site: 'Europe_PMC' }]);
+
+    const withRefs = await getPaper('PMC1', { references: true });
+    assert.equal(last().path, '/epmc/PMC1/fullTextXML');
+    assert.ok(withRefs.markdown.includes('## References\n\n1. Smith J. Aging. 2020.\n2. Lee K. Brains. 2021.'));
+
+    for (const [reference, expected] of [
+      ['111', 'EXT_ID:111 AND SRC:MED'],
+      ['https://pubmed.ncbi.nlm.nih.gov/111/', 'EXT_ID:111 AND SRC:MED'],
+      ['https://europepmc.org/article/PPR/PPR9', 'EXT_ID:PPR9 AND SRC:PPR'],
+      ['https://pmc.ncbi.nlm.nih.gov/articles/pmc1/', 'PMCID:PMC1'],
+    ]) {
+      seen.length = 0;
+      await getPaper(reference, { fullText: false });
+      assert.equal(seen[0].query.query, expected, reference);
+      assert.equal(seen.length, 1, 'fullText: false makes no second call');
+    }
+
+    const closed = await getPaper('222');
+    assert.equal(closed.markdown, undefined);
+    const shown = formatPaper(closed);
+    assert.ok(shown.includes('not openly available') && shown.includes('https://doi.org/10.1000/closed') && shown.includes('## Abstract'));
+
+    await assert.rejects(getPaper('nothing'), /Could not find a DOI/);
+    await assert.rejects(getPaper('10.1000/nothing'), /No paper found/);
+  });
+
+  test('trials: filters, mapping and one full record', async () => {
+    const { searchTrials, getTrial } = await import('../src/sources/trials.js');
+    const { formatTrial, formatTrials } = await import('../src/sources/format.js');
+    const found = await searchTrials({ condition: 'Alzheimer Disease', intervention: 'rapamycin', status: ['recruiting', 'not yet recruiting'], phase: [2, 3], sort: 'updated', limit: 5 });
+    assert.deepEqual(last().query, {
+      'query.cond': 'Alzheimer Disease', 'query.intr': 'rapamycin', 'filter.overallStatus': 'RECRUITING,NOT_YET_RECRUITING',
+      'filter.advanced': 'AREA[Phase](PHASE2 OR PHASE3)', sort: 'LastUpdatePostDate:desc', pageSize: '5', countTotal: 'true',
+    });
+    assert.equal(found.total, 43);
+    assert.equal(found.nextPageToken, 'NEXT');
+    assert.deepEqual(found.results[0], {
+      nctId: 'NCT00000001', title: 'Rapamycin for Memory', status: 'RECRUITING', phases: ['PHASE2'], studyType: 'INTERVENTIONAL',
+      conditions: ['Mild Cognitive Impairment'], interventions: ['DRUG: Rapamycin'], sponsor: 'Example University', enrollment: 40,
+      start: '2025-01-10', completion: '2027-06 (estimated)', lastUpdate: '2026-10-01', hasResults: true,
+      url: 'https://clinicaltrials.gov/study/NCT00000001',
+    });
+    assert.ok(formatTrials(found).includes('43 trials found. Showing 1.') && formatTrials(found).includes('pageToken "NEXT"'));
+
+    const trial = await getTrial('https://clinicaltrials.gov/study/nct00000001?tab=table');
+    assert.equal(last().path, '/ct/studies/NCT00000001');
+    assert.equal(trial.eligibility.minimumAge, '55 Years');
+    assert.equal(trial.siteCount, 1);
+    assert.deepEqual(trial.countries, ['United States']);
+    const shown = formatTrial(trial);
+    for (const part of ['# NCT00000001: Rapamycin for Memory', '## Who can join', 'from 55 Years | to 89 Years | sex: ALL | healthy volunteers: no', '## Primary outcomes', '- Adverse events · 12 months', '- Clinic One, Baltimore, Maryland, United States, RECRUITING', 'Collaborators: A Foundation']) {
+      assert.ok(shown.includes(part), `missing: ${part}`);
+    }
+
+    await assert.rejects(searchTrials({}), /query, a condition or an intervention/);
+    await assert.rejects(searchTrials({ query: 'x', status: 'open' }), /Unknown status "OPEN"/);
+    await assert.rejects(searchTrials({ query: 'x', phase: 7 }), /Unknown phase/);
+    await assert.rejects(getTrial('NCT123'), /NCT number/);
+    await assert.rejects(getTrial('NCT99999999'), /No trial found with the number NCT99999999/);
+  });
+
+  test('arxiv: builds the query and reads the feed', async () => {
+    const { searchArxiv } = await import('../src/sources/arxiv.js');
+    const found = await searchArxiv('speech "brain computer interface"', { category: 'q-bio.NC', sort: 'date', limit: 3 });
+    assert.deepEqual(last().query, { search_query: '(all:speech AND all:"brain computer interface") AND cat:q-bio.NC', max_results: '3', sortBy: 'submittedDate', sortOrder: 'descending' });
+    assert.equal(found.total, 179);
+    assert.deepEqual(found.results[0], {
+      id: '2611.00001v2', title: 'Decoding Speech from EEG', authors: 'Ada Roe, Bo Poe', published: '2026-11-01', updated: '2026-11-05',
+      categories: ['q-bio.NC', 'cs.LG'], abstract: 'We decode speech.', comment: '12 pages', doi: '10.1000/arxiv.1',
+      url: 'https://arxiv.org/abs/2611.00001v2', pdf: 'http://arxiv.org/pdf/2611.00001v2',
+    });
+    await searchArxiv('ti:"sleep staging" AND au:roe');
+    assert.equal(last().query.search_query, 'ti:"sleep staging" AND au:roe', 'arXiv field syntax passes through');
+    await assert.rejects(searchArxiv(''), /query is required/);
+  });
+
+  test('the research tools answer through the MCP server', async () => {
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [fileURLToPath(new URL('../src/cli.js', import.meta.url)), 'mcp'],
+      env: { ...process.env },
+      stderr: 'ignore',
+    });
+    const client = new Client({ name: 'research-test', version: '1.0.0' });
+    await client.connect(transport);
+    try {
+      const call = async (name, args) => (await client.callTool({ name, arguments: args })).content[0].text;
+      const papers = await call('papers_search', { query: 'brain aging', fromYear: 2024 });
+      assert.ok(papers.startsWith('3,581 papers found. Showing 1.\n\n1. Organ clocks in plasma (2025-03-01)'), papers.slice(0, 120));
+      assert.ok(papers.includes('DOI 10.1000/open | PMID 111 | PMC1 | cited by 42 | open access | full text on file'));
+      const paper = await call('paper_read', { paper: '10.1000/open', maxChars: 1000 });
+      assert.ok(paper.includes('# Organ clocks in plasma') && paper.includes('## Abstract') && paper.includes('| Covance | 1,029 |'), paper.slice(0, 300));
+      assert.ok((await call('trials_search', { condition: 'Mild Cognitive Impairment' })).includes('NCT00000001: Rapamycin for Memory'));
+      assert.ok((await call('trial_read', { trial: 'NCT00000001' })).includes('## Who can join'));
+      assert.ok((await call('arxiv_search', { query: 'speech' })).includes('PDF: http://arxiv.org/pdf/2611.00001v2'));
+      const bad = await client.callTool({ name: 'trial_read', arguments: { trial: 'nope' } });
+      assert.equal(bad.isError, true);
+      const { tools } = await client.listTools();
+      assert.ok(tools.every((tool) => tool.annotations?.readOnlyHint === true), 'every tool is marked read-only');
+    } finally {
+      await client.close();
+    }
+  });
+});
+
 describe('MCP server over HTTP (connector mode)', () => {
   test('serves the tools to a remote client and refuses requests without the secret', async () => {
     const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
@@ -496,7 +740,7 @@ describe('MCP server over HTTP (connector mode)', () => {
       const client = new Client({ name: 'remote-test', version: '1.0.0' });
       await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp/${token}`)));
       const { tools } = await client.listTools();
-      assert.deepEqual(tools.map((tool) => tool.name).sort(), ['crawl', 'map', 'scrape', 'search']);
+      assert.deepEqual(tools.map((tool) => tool.name).sort(), ['arxiv_search', 'crawl', 'map', 'paper_read', 'papers_search', 'scrape', 'search', 'trial_read', 'trials_search']);
       const scraped = await client.callTool({ name: 'scrape', arguments: { url: `${site.origin}/semantic` } });
       assert.ok(scraped.content[0].text.includes('## History'));
       const rendered = await client.callTool({ name: 'scrape', arguments: { url: `${site.origin}/app` } });
@@ -508,7 +752,7 @@ describe('MCP server over HTTP (connector mode)', () => {
       await withHeader.connect(
         new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }),
       );
-      assert.equal((await withHeader.listTools()).tools.length, 4);
+      assert.equal((await withHeader.listTools()).tools.length, 9);
       await withHeader.close();
 
       const post = (path, headers = {}) =>
@@ -553,7 +797,7 @@ describe('MCP server', () => {
     await client.connect(transport);
     try {
       const { tools } = await client.listTools();
-      assert.deepEqual(tools.map((tool) => tool.name).sort(), ['crawl', 'map', 'scrape', 'search']);
+      assert.deepEqual(tools.map((tool) => tool.name).sort(), ['arxiv_search', 'crawl', 'map', 'paper_read', 'papers_search', 'scrape', 'search', 'trial_read', 'trials_search']);
 
       const scraped = await client.callTool({ name: 'scrape', arguments: { url: `${site.origin}/semantic` } });
       assert.ok(!scraped.isError);
