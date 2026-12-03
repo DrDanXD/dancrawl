@@ -378,7 +378,7 @@ src/mcp.js          the one MCP server (all 19 tools)
 actors/             site-crawler, pubmed-search, and yours
 public/index.html   the dashboard (one file, no build step)
 bench/              benchmarks
-test/               78 tests
+test/               82 tests
 ```
 
 ## Tests
@@ -387,7 +387,7 @@ test/               78 tests
 npm test
 ```
 
-78 tests, all against local practice sites and stand-in data services, so they need no internet: reading (static and JavaScript pages, late-loading content, PDFs, tables, caching), structured data, search, the research tools, the crawl engine, the platform and its API, and the Claude tools over both connection types.
+82 tests, all against local practice sites and stand-in data services, so they need no internet: reading (static and JavaScript pages, late-loading content, PDFs, tables, caching), structured data, search, the research tools, the crawl engine, the platform and its API, and the Claude tools over both connection types.
 
 ## Licence
 
