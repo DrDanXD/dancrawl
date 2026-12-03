@@ -150,12 +150,17 @@ async function main() {
 
   if (command === 'mcp' && flags.http) {
     const { startMcpHttp } = await import('./mcp.js');
-    const { server, token, generated } = await startMcpHttp({ port: number(flags.port), host: flags.host });
+    const { keepAwakeUnmet } = await import('./keepawake.js');
+    const { server, token, generated, awake } = await startMcpHttp({ port: number(flags.port), host: flags.host });
     const { address, port } = server.address();
     note(`dancrawl MCP server listening on http://${address}:${port}`);
     // A secret you configured yourself is not repeated into the logs.
     note(`Connector address:  https://<your public host>/mcp/${generated ? token : '<your DANCRAWL_MCP_TOKEN>'}`);
     if (generated) note('That secret is new on every start. To keep it, set DANCRAWL_MCP_TOKEN to it.');
+    if (awake) note(`Staying awake: visiting ${awake.url} every 10 minutes.`);
+    else if (keepAwakeUnmet()) {
+      note('DANCRAWL_KEEP_AWAKE is on, but this host does not report its public address. Set it to the address itself, for example https://my-app.example.com');
+    }
     return new Promise(() => {});
   }
   if (command === 'mcp') {

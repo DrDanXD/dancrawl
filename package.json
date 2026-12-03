@@ -1,6 +1,6 @@
 {
   "name": "dancrawl",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Dan Crawl: your own web reading, crawling and research toolkit for AI. Any page or PDF as clean markdown, fast site crawls into datasets, structured data by CSS selector, saved sites, schedules, a dashboard, and structured search of papers, clinical trials and arXiv. CLI + API + MCP server.",
   "type": "module",
   "private": true,

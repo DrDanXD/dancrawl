@@ -236,6 +236,23 @@ describe('lean output', () => {
     assert.ok(markdown.includes('[bot](https://example.com/c)'), 'other tooltips are dropped');
   });
 
+  test('a title that sits inside a button is kept; a control beside a title is dropped', async () => {
+    const { extract } = await import('../src/extract.js');
+    const html = `<main>
+      <h2>Reference <button>Copy link</button></h2>
+      <h6><a href="#x"><svg></svg></a><button aria-expanded="false"><code>RENDER_EXTERNAL_URL</code></button></h6>
+      <p>The full address of the service.</p>
+      <h3><button>How do I pay?<span aria-hidden="true">+</span></button></h3><p>By card.</p>
+      <details><summary><button>More</button></summary><p>Hidden text.</p></details>
+      <p>Done. <button>Subscribe</button></p></main>`;
+    const { markdown } = extract(html, 'https://example.com/');
+    assert.ok(markdown.includes('###### `RENDER_EXTERNAL_URL`'), 'the name inside the button is the heading');
+    assert.ok(markdown.includes('### How do I pay?'), 'accordion question kept, its icon dropped');
+    assert.ok(markdown.includes('More'), 'a summary made of a button keeps its words');
+    assert.ok(markdown.includes('## Reference') && !markdown.includes('Copy link'), 'a control beside a title still goes');
+    assert.ok(!markdown.includes('Subscribe'), 'ordinary buttons still go');
+  });
+
   test('images: false removes images and image-only links', async () => {
     const { markdown } = await scrape(`${site.origin}/noisy`, { images: false });
     assert.ok(!markdown.includes('!['));
@@ -829,6 +846,54 @@ describe('research sources', () => {
   });
 });
 
+describe('staying awake on a free host', () => {
+  test('is off by default, and reads the address from the host or from the setting', async () => {
+    const { keepAwake, keepAwakeTarget, keepAwakeUnmet } = await import('../src/keepawake.js');
+    assert.equal(keepAwakeTarget({}), null);
+    assert.equal(keepAwakeTarget({ DANCRAWL_KEEP_AWAKE: 'false', RENDER_EXTERNAL_URL: 'https://app.onrender.com' }), null);
+    assert.equal(keepAwakeTarget({ DANCRAWL_KEEP_AWAKE: 'true', RENDER_EXTERNAL_URL: 'https://app.onrender.com' }), 'https://app.onrender.com/health');
+    assert.equal(keepAwakeTarget({ DANCRAWL_KEEP_AWAKE: 'https://my.example.com/' }), 'https://my.example.com/health');
+    assert.equal(keepAwakeTarget({ DANCRAWL_KEEP_AWAKE: 'true' }), null, 'no address known');
+    assert.equal(keepAwakeUnmet({ DANCRAWL_KEEP_AWAKE: 'true' }), true, 'asked for, but nowhere to visit');
+    assert.equal(keepAwakeUnmet({}), false);
+    assert.equal(keepAwake({ url: null }), null);
+  });
+
+  test('visits its own /health on a timer until stopped', async () => {
+    const { keepAwake } = await import('../src/keepawake.js');
+    let visits = 0;
+    const server = http.createServer((request, response) => {
+      if (request.url === '/health') visits++;
+      response.end('{}');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const awake = keepAwake({ url: `http://127.0.0.1:${server.address().port}/health`, everyMs: 40 });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      assert.ok(visits >= 2, `visited ${visits} times`);
+      awake.stop();
+      await new Promise((resolve) => setTimeout(resolve, 100)); // let a visit already under way finish
+      const seen = visits;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      assert.equal(visits, seen, 'no visits after stop');
+    } finally {
+      awake.stop();
+      server.close();
+    }
+  });
+
+  test('every answer says where the time went', async () => {
+    const { timeLine } = await import('../src/mcp.js');
+    assert.equal(timeLine({ timing: { fetchMs: 310, extractMs: 112, totalMs: 425 } }), 'Time: 0.42 s (download 0.31 s, convert 0.11 s)');
+    assert.equal(timeLine({ timing: { fetchMs: 200, renderMs: 2400, extractMs: 90, totalMs: 12700 } }), 'Time: 12.7 s (download 0.20 s, browser 2.40 s, convert 0.09 s)');
+    assert.equal(timeLine({ timing: { extractMs: 0, totalMs: 3 }, cached: true }), 'Time: 0.00 s (saved copy)');
+    const page = await scrape(`${site.origin}/semantic`, { maxAge: 0 });
+    const { fetchMs, extractMs, totalMs } = page.metadata.timing;
+    assert.ok(extractMs >= 1, 'the conversion is timed, not only the second (free) read');
+    assert.ok(fetchMs + extractMs <= totalMs + 2);
+  });
+});
+
 describe('MCP server over HTTP (connector mode)', () => {
   test('serves the tools to a remote client and refuses requests without the secret', async () => {
     const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
@@ -846,6 +911,7 @@ describe('MCP server over HTTP (connector mode)', () => {
       assert.deepEqual(tools.map((tool) => tool.name).sort(), ['arxiv_search', 'crawl_site', 'delete_site', 'get_results', 'get_run', 'list_actors', 'list_runs', 'list_sites', 'map', 'paper_read', 'papers_search', 'run_actor', 'run_site', 'save_site', 'scrape', 'search', 'stop_run', 'trial_read', 'trials_search']);
       const scraped = await client.callTool({ name: 'scrape', arguments: { url: `${site.origin}/semantic` } });
       assert.ok(scraped.content[0].text.includes('## History'));
+      assert.match(scraped.content[0].text, /^Time: \d+\.\d+ s/m);
       const rendered = await client.callTool({ name: 'scrape', arguments: { url: `${site.origin}/app` } });
       assert.ok(rendered.content[0].text.includes('Rendered by JavaScript'));
       await client.close();
@@ -868,7 +934,9 @@ describe('MCP server over HTTP (connector mode)', () => {
       assert.equal((await post('/mcp/wrong-secret-0123456789abcdef')).status, 401, 'wrong secret in the address');
       assert.equal((await post('/mcp', { authorization: 'Bearer nope' })).status, 401, 'wrong bearer secret');
       assert.equal((await fetch(`${base}/mcp/${token}`)).status, 405, 'GET is not offered');
-      assert.equal((await fetch(`${base}/health`)).status, 200);
+      const health = await fetch(`${base}/health`);
+      assert.equal(health.status, 200);
+      assert.equal(typeof (await health.json()).uptimeSeconds, 'number');
       await assert.rejects(startMcpHttp({ port: 0, token: 'short' }), /at least 16 characters/);
       await assert.rejects(startMcpHttp({ port: 0, token: 'has/slash+and=signs-0123456789' }), /may only contain/);
     } finally {

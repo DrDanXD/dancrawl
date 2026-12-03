@@ -12,6 +12,7 @@ import { listTasks, getTask, createTask, updateTask, patchTask, deleteTask, desc
 import { parseCron, cronMatches } from './cron.js';
 import { scrapeOne } from '../engine/crawler.js';
 import { handleMcpRequest, warmUp } from '../mcp.js';
+import { keepAwake } from '../keepawake.js';
 import { scrape, scrapeMany } from '../scrape.js';
 import { map as mapSite } from '../map.js';
 import { search as searchWeb } from '../search.js';
@@ -225,7 +226,9 @@ export async function startServer({ port = 3000, host = '127.0.0.1' } = {}) {
       const hostHeader = String(req.headers.host || '').replace(/:\d+$/, '');
       if (local && !LOOPBACK.has(hostHeader)) throw fail(403, 'This server only answers on localhost');
 
-      if (req.method === 'GET' && pathname === '/health') return sendJson(res, 200, { status: 'ok', service: 'dancrawl', version: VERSION });
+      if (req.method === 'GET' && pathname === '/health') {
+        return sendJson(res, 200, { status: 'ok', service: 'dancrawl', version: VERSION, uptimeSeconds: Math.round(process.uptime()) });
+      }
       if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
         res.writeHead(200, {
           'content-type': 'text/html; charset=utf-8',
@@ -323,15 +326,18 @@ export async function startServer({ port = 3000, host = '127.0.0.1' } = {}) {
   });
 
   warmUp();
+  const awake = keepAwake();
 
   return {
     server,
     runs,
+    awake,
     port: server.address().port,
     url: `http://${host.includes(':') ? `[${host}]` : host}:${server.address().port}`,
     tokenRequired: Boolean(token),
     async close() {
       clearInterval(scheduler);
+      awake?.stop();
       await runs.shutdown();
       await new Promise((resolve) => server.close(resolve));
       server.closeAllConnections?.();

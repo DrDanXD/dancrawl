@@ -5,6 +5,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import fs from 'node:fs';
 import { scrape } from './scrape.js';
+import { keepAwake } from './keepawake.js';
 import { map } from './map.js';
 import { ENGINES, search } from './search.js';
 import { createPlatform } from './platform/platform.js';
@@ -84,7 +85,7 @@ export function createMcpServer(platform = getPlatform()) {
           formats: includeLinks ? ['markdown', 'links'] : ['markdown'],
           allowPrivate: allowPrivate(),
         });
-        const out = [`# ${page.metadata.title || page.metadata.url}`, `Source: ${page.metadata.url}`];
+        const out = [`# ${page.metadata.title || page.metadata.url}`, `Source: ${page.metadata.url}`, timeLine(page.metadata)];
         if (page.metadata.warning) out.push(`Warning: ${page.metadata.warning}`);
         if (page.fields) {
           out.push('', '## Fields', ...Object.entries(page.fields).map(([key, value]) => `- ${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`));
@@ -292,6 +293,18 @@ export function createMcpServer(platform = getPlatform()) {
   return server;
 }
 
+/** One short line on where the time went: the site, the browser, or this server's own work. */
+export function timeLine({ timing = {}, cached } = {}) {
+  const seconds = (ms) => `${(ms / 1000).toFixed(ms < 9950 ? 2 : 1)} s`;
+  const total = seconds(timing.totalMs ?? 0);
+  if (cached) return `Time: ${total} (saved copy)`;
+  const parts = [];
+  if (timing.fetchMs !== undefined) parts.push(`download ${seconds(timing.fetchMs)}`);
+  if (timing.renderMs !== undefined) parts.push(`browser ${seconds(timing.renderMs)}`);
+  if (timing.extractMs !== undefined) parts.push(`convert ${seconds(timing.extractMs)}`);
+  return parts.length ? `Time: ${total} (${parts.join(', ')})` : `Time: ${total}`;
+}
+
 export async function startMcp() {
   const platform = getPlatform();
   const server = createMcpServer(platform);
@@ -380,7 +393,9 @@ export async function startMcpHttp({
   const server = http.createServer(async (request, response) => {
     try {
       const { pathname } = new URL(request.url, 'http://localhost');
-      if (pathname === '/health') return reply(response, 200, { status: 'ok', service: 'dancrawl-mcp' });
+      if (pathname === '/health') {
+        return reply(response, 200, { status: 'ok', service: 'dancrawl-mcp', uptimeSeconds: Math.round(process.uptime()) });
+      }
 
       const inPath = /^\/mcp\/([^/]+)\/?$/.exec(pathname)?.[1];
       const inHeader = /^Bearer\s+(.+)$/i.exec(request.headers.authorization || '')?.[1];
@@ -415,5 +430,7 @@ export async function startMcpHttp({
     server.listen(port, host, resolve);
   });
   warmUp();
-  return { server, token: secret, generated, platform };
+  const awake = keepAwake();
+  if (awake) server.once('close', awake.stop);
+  return { server, token: secret, generated, platform, awake };
 }

@@ -172,6 +172,16 @@ export async function scrape(input, options = {}) {
   let screenshot;
   let cachedAt;
   const timing = {};
+  // Converting can happen at two points (to decide whether the browser is needed, and for the answer).
+  let converting = 0;
+  const convert = (source) => {
+    const begun = performance.now();
+    try {
+      return read(source, extractOptions);
+    } finally {
+      converting += performance.now() - begun;
+    }
+  };
 
   const cacheKey = [url, mode, waitFor].join('\n');
   const hit = wantScreenshot ? null : await readCache(cacheKey, maxAge);
@@ -184,7 +194,7 @@ export async function scrape(input, options = {}) {
       try {
         page = await fetchStatic(url, { timeout, guard });
         timing.fetchMs = Math.round(performance.now() - fetchStarted);
-        extracted = read(page, extractOptions);
+        extracted = convert(page);
       } catch (error) {
         if (mode === 'never' || error instanceof InputError) throw error;
       }
@@ -208,9 +218,8 @@ export async function scrape(input, options = {}) {
     }
   }
 
-  const extractStarted = performance.now();
-  extracted = read(page, extractOptions);
-  timing.extractMs = Math.round(performance.now() - extractStarted);
+  extracted = convert(page);
+  timing.extractMs = Math.round(converting);
   if (!hit && page.status === 200) await writeCache(cacheKey, page);
   timing.totalMs = Math.round(performance.now() - started);
 

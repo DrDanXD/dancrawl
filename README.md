@@ -214,7 +214,7 @@ Chat only uses connectors that live at a public HTTPS address, so Dan Crawl has 
 2. Click **New > Blueprint**, then **Connect** next to this repository.
 3. Render reads `render.yaml` and asks for `DANCRAWL_MCP_TOKEN`. Make up a long secret: 32 or more letters and digits, nothing else. Keep it somewhere safe.
 4. Click **Deploy Blueprint** and wait for the first build (a few minutes).
-5. Copy the service address Render shows. Opening `<that address>/health` in a browser should show `{"status":"ok"}`.
+5. Copy the service address Render shows. Opening `<that address>/health` in a browser should show `"status":"ok"` and how many seconds the service has been up.
 
 **Add it to Claude:**
 
@@ -228,9 +228,13 @@ The secret in the address is what keeps strangers out, so treat that URL like a 
 **What the free plan can and cannot do.** It gives a tenth of a CPU and 512 MB of memory, sleeps after 15 minutes without traffic, and keeps no files between restarts. So:
 
 - Small pages answer in about a second; large pages and anything that needs the browser take several seconds, because the work is CPU-bound. On your own computer the same page takes a fraction of that.
-- The first request after a pause waits for the service to wake (up to a minute).
+- The first request after a pause waits for the service to wake (about a minute). **To stay awake**, open the service in Render, go to **Environment**, add `DANCRAWL_KEEP_AWAKE` with the value `true`, and save. Dan Crawl then visits its own `/health` every ten minutes, so Render never sees it idle. One always-on service uses up to 744 of the 750 free hours Render gives a workspace each month; with a second free service in the same workspace the hours run out before the month does.
 - Runs, datasets and saved sites live only until the next restart or deploy, and schedules do not fire while it sleeps. For crawls you want to keep, run Dan Crawl on your own computer or a host with a disk.
 - DuckDuckGo turns cloud servers away, so key-free search is weak there. Set `SERPER_API_KEY` (see "Search") for dependable results.
+
+Every `scrape` answer carries a line such as `Time: 0.42 s (download 0.31 s, convert 0.11 s)`. It is measured on the server, so it tells a slow site (download), a heavy page (browser, convert) and a sleeping or distant server (the wait you felt minus this number) apart.
+
+**When you want it faster.** The code is the same everywhere; the CPU is what changes. In order of effort: use the local install (A, B or D) for heavy work, which costs nothing and runs at your computer's full speed; keep the free service awake as above; or move the same `Dockerfile` to a host with a whole CPU.
 
 **Any other host.** The `Dockerfile` runs anywhere containers run:
 
@@ -322,6 +326,7 @@ Google's own Custom Search JSON API is closed to new customers and ends on Janua
 | `DANCRAWL_MAX_PAGES` | Browser tabs open at once for `scrape` (default 4). |
 | `DANCRAWL_MAX_AGE_MS` | Default cache age for `scrape`. `0` always fetches live; the Claude tools default to ten minutes. |
 | `DANCRAWL_CACHE_DIR` | Also keep the page cache on disk in this folder. |
+| `DANCRAWL_KEEP_AWAKE` | For hosts that sleep when idle. `true` visits the service's own `/health` every ten minutes, using the address the host reports (Render's `RENDER_EXTERNAL_URL`); on other hosts give the public address itself, for example `https://my-app.example.com`. Off by default. |
 | `SERPER_API_KEY`, `SEARXNG_URL`, `SEARXNG_ENGINES`, `SEARCH_ENGINE` | Search (see above). `SEARCH_ENGINE` forces `auto`, `duckduckgo`, `bing`, `google` or `searxng`. |
 | `DANCRAWL_PROXY`, `HTTPS_PROXY` | Send traffic through a proxy. |
 | `DANCRAWL_USER_AGENT` | Override the user agent used by `scrape`. |

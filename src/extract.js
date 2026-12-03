@@ -54,6 +54,9 @@ const FURNITURE = [
 // Site-wide header and footer. Inside <article> or <main> these hold the title and byline, so they stay.
 const PAGE_EDGES = 'header,footer,[role=banner],[role=contentinfo]';
 const CONTENT_ROOTS = 'main,article,[role=main]';
+// Where a button is the title itself: accordions and reference pages make each heading a button that opens it.
+const TITLES = 'h1,h2,h3,h4,h5,h6,summary,dt';
+const TITLE_BUTTONS = TITLES.split(',').map((tag) => `${tag} button`).join(',');
 // Query parameters that only track the click.
 const TRACKING = /^(utm_\w+|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|ref_src)$/i;
 
@@ -199,6 +202,13 @@ function prune(root) {
   const drop = (node) => {
     if (root.contains(node) && textLength(node) <= 0.5 * total) node.remove();
   };
+  // A heading whose only words sit inside a button would lose its text with the button.
+  // Keep the words. A small control beside a real title ("Copy link") still goes.
+  for (const button of root.querySelectorAll(TITLE_BUTTONS)) {
+    const title = button.closest(TITLES);
+    const outside = [...title.childNodes].filter((node) => !node.contains(button)).reduce((sum, node) => sum + textLength(node), 0);
+    if (outside === 0 && textLength(button) > 0) button.replaceWith(...button.childNodes);
+  }
   root.querySelectorAll(FURNITURE).forEach(drop);
   // Language switchers: lists made of links to translations of the same page.
   for (const list of root.querySelectorAll('ul,ol')) {

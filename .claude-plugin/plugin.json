@@ -1,6 +1,6 @@
 {
   "name": "dancrawl",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Dan Crawl: read any web page or PDF as clean markdown, crawl whole sites fast, pull structured data with CSS selectors, re-run saved sites, and search papers, clinical trials and arXiv. No API key, no credits.",
   "mcpServers": {
     "dancrawl": {
