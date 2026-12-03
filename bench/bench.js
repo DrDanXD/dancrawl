@@ -47,7 +47,7 @@ const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.l
 // Rough token count: about four characters per token for English prose.
 const tokens = (text) => Math.round(text.length / 4);
 
-async function timeDan Crawl(url) {
+async function timeDanCrawl(url) {
   const times = [];
   let page;
   for (let run = 0; run < runs; run++) {
@@ -99,7 +99,7 @@ const rows = [];
 for (const url of urls) {
   const row = { url };
   try {
-    row.self = await timeDan Crawl(url);
+    row.self = await timeDanCrawl(url);
   } catch (error) {
     row.self = { error: error.message };
   }

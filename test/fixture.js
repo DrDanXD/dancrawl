@@ -161,6 +161,7 @@ export function startFixture({ pdf } = {}) {
       return send(200, 'application/xml', `<?xml version="1.0"?><urlset>${locs.join('')}</urlset>`);
     }
     if (pathname === '/redirect') return send(302, 'text/plain', '', { location: '/article' });
+    if (pathname === '/slow-down') return send(429, 'text/html', page('Error', '<main><h1>Error</h1><p>We suspect this request is automated.</p></main><script>1</script>'));
     if (pathname === '/latin1') {
       return send(200, 'text/html; charset=iso-8859-1', Buffer.from(page('Latin', `<main><h1>Caf\xe9 cr\xe8me</h1>${filler('coffee')}</main>`), 'latin1'));
     }

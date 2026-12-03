@@ -72,7 +72,8 @@ async function fetchStatic(url, { timeout, guard }) {
 
 /** A static fetch that came back blocked or nearly empty probably needs JavaScript. */
 function needsBrowser(page, extracted) {
-  if ([401, 403, 429, 503].includes(page.status)) return true;
+  // 429 means "slow down". A browser would only be a second request the site just asked us not to send.
+  if ([401, 403, 503].includes(page.status)) return true;
   if (page.status >= 400) return false;
   if (EMPTY_APP_ROOT.test(page.body)) return true;
   if (!/<script/i.test(page.body)) return false;
@@ -86,7 +87,10 @@ const BLOCK_PAGE = /attention required|access denied|request blocked|are you a r
 /** A short answer with a refusal status or a "prove you are human" title is a bot wall, not the page. */
 function refusal(page, extracted) {
   if (page.pdf || extracted.markdown.length > 6000) return null;
-  const refused = [401, 403, 429, 503].includes(page.status);
+  if (page.status === 429) {
+    return 'The site is rate-limiting this address (HTTP 429). Wait before asking again and space out requests to it; a cached copy (maxAge) avoids repeat fetches.';
+  }
+  const refused = [401, 403, 503].includes(page.status);
   if (!refused && !BLOCK_PAGE.test(extracted.metadata.title || '')) return null;
   return `The site refused this request${refused ? ` (HTTP ${page.status})` : ''}. It probably blocks automated visitors; a residential proxy in DANCRAWL_PROXY usually gets through.`;
 }

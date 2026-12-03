@@ -139,6 +139,16 @@ describe('scrape', () => {
     assert.equal(markdown, '```json\n{"hello":"world"}\n```');
   });
 
+  test('a rate limit (429) is reported as such, without a second request through the browser', async () => {
+    site.hits.length = 0;
+    const { metadata } = await scrape(`${site.origin}/slow-down`);
+    assert.equal(metadata.statusCode, 429);
+    assert.equal(metadata.rendered, false);
+    assert.equal(metadata.blocked, true);
+    assert.match(metadata.warning, /rate-limiting this address \(HTTP 429\)/);
+    assert.deepEqual(site.hits, ['/slow-down'], 'asked once, not twice');
+  });
+
   test('reports a 404 through statusCode', async () => {
     const { metadata } = await scrape(`${site.origin}/missing`, { render: 'never' });
     assert.equal(metadata.statusCode, 404);

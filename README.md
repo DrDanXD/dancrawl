@@ -356,6 +356,7 @@ export default async function main({ input, log, signal, pushData, setValue, rep
 ## Good to know
 
 - **Protected sites.** Sites behind strong bot protection refuse a plain browser, more so from cloud servers than from home connections. Dan Crawl does not try to disguise itself. It fails fast, marks the result `blocked`, and you can route it through a proxy.
+- **Rate limits.** When a site answers 429 ("slow down"), Dan Crawl reports it and does not try again through the browser. Wikipedia in particular limits automated requests from cloud servers; for regular use there, set `DANCRAWL_USER_AGENT` to a name with your contact details, as Wikimedia asks, and let the cache serve repeats.
 - **Research tools.** `paper_read` returns the whole text only for open-access papers; for the rest it returns the abstract and the links where the paper can be read. Calls to arXiv are spaced three seconds apart, as arXiv asks.
 - **PDFs.** Text PDFs are read with their structure. Scanned PDFs have no text to read (no OCR).
 - **Safety when Claude drives.** Web pages can contain text written to steer an AI. Started by Claude or on a public address, Dan Crawl refuses to fetch localhost and private-network addresses, and the tools tell Claude to treat scraped text as data, not instructions.
@@ -372,7 +373,7 @@ src/mcp.js          the one MCP server (all 19 tools)
 actors/             site-crawler, pubmed-search, and yours
 public/index.html   the dashboard (one file, no build step)
 bench/              benchmarks
-test/               77 tests
+test/               78 tests
 ```
 
 ## Tests
@@ -381,7 +382,7 @@ test/               77 tests
 npm test
 ```
 
-77 tests, all against local practice sites and stand-in data services, so they need no internet: reading (static and JavaScript pages, late-loading content, PDFs, tables, caching), structured data, search, the research tools, the crawl engine, the platform and its API, and the Claude tools over both connection types.
+78 tests, all against local practice sites and stand-in data services, so they need no internet: reading (static and JavaScript pages, late-loading content, PDFs, tables, caching), structured data, search, the research tools, the crawl engine, the platform and its API, and the Claude tools over both connection types.
 
 ## Licence
 
