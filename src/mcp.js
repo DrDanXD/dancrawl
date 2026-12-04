@@ -6,6 +6,9 @@ import { z } from 'zod';
 import fs from 'node:fs';
 import { scrape } from './scrape.js';
 import { keepAwake } from './keepawake.js';
+import { authenticate, billingEnabled } from './billing/core.js';
+import { handleBillingRoute } from './billing/http.js';
+import { customerPlatform, meterTools } from './billing/meter.js';
 import { map } from './map.js';
 import { ENGINES, search } from './search.js';
 import { createPlatform } from './platform/platform.js';
@@ -46,8 +49,19 @@ export function getPlatform() {
  * The one MCP server: reading tools (scrape, map, search), crawling with stored results,
  * saved sites, actors, and the research sources.
  */
-export function createMcpServer(platform = getPlatform()) {
-  const server = new McpServer({ name: 'dancrawl', version: VERSION }, { instructions: INSTRUCTIONS });
+export function createMcpServer(platform = getPlatform(), { customer = null } = {}) {
+  // Customers do not get the owner's saved sites, so their instructions leave that line out.
+  const instructions = customer
+    ? INSTRUCTIONS.replace("the user's own web reading", 'a web reading').replace(/^- Sites the user scrapes regularly.*\n/m, '') +
+      '\n- Each page read, search or lookup counts as one paid page. Reading back results (get_run, get_results) is free.'
+    : INSTRUCTIONS;
+  const server = new McpServer({ name: 'dancrawl', version: VERSION }, { instructions });
+  // A paying customer's tools: metered, limited to their own runs, never on private networks.
+  const allowPrivate = () => !customer && process.env.DANCRAWL_ALLOW_PRIVATE === '1';
+  if (customer) {
+    meterTools(server, customer);
+    platform = customerPlatform(platform, customer);
+  }
   // These tools only read from the outside world; saying so lets clients ask for less confirmation.
   const register = (name, config, handler) =>
     server.registerTool(name, { ...config, annotations: { readOnlyHint: true, openWorldHint: true } }, handler);
@@ -339,9 +353,9 @@ export async function warmUp() {
  * Answer one MCP request over HTTP. Each request stands alone (no sessions), so any
  * number of server processes behind a load balancer would work.
  */
-export async function handleMcpRequest(request, response, body, platform = getPlatform()) {
+export async function handleMcpRequest(request, response, body, platform = getPlatform(), { customer = null } = {}) {
   const { StreamableHTTPServerTransport } = await import('@modelcontextprotocol/sdk/server/streamableHttp.js');
-  const mcp = createMcpServer(platform);
+  const mcp = createMcpServer(platform, { customer });
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   response.on('close', () => {
     transport.close().catch(() => {});
@@ -350,6 +364,12 @@ export async function handleMcpRequest(request, response, body, platform = getPl
   await mcp.connect(transport);
   await transport.handleRequest(request, response, body);
 }
+
+/** The owner's token sent as `Authorization: Bearer`, for the billing admin endpoints. */
+const ownerHeader = (request, secret) => {
+  const given = /^Bearer\s+(.+)$/i.exec(request.headers.authorization || '')?.[1];
+  return Boolean(given) && sameSecret(given, secret);
+};
 
 const sameSecret = (given, expected) => {
   const a = Buffer.from(String(given));
@@ -392,7 +412,9 @@ export async function startMcpHttp({
 
   const server = http.createServer(async (request, response) => {
     try {
-      const { pathname } = new URL(request.url, 'http://localhost');
+      const url = new URL(request.url, 'http://localhost');
+      const { pathname } = url;
+      if (await handleBillingRoute(request, response, url, { isOwner: (req) => ownerHeader(req, secret) })) return;
       if (pathname === '/health') {
         return reply(response, 200, { status: 'ok', service: 'dancrawl-mcp', uptimeSeconds: Math.round(process.uptime()) });
       }
@@ -400,7 +422,16 @@ export async function startMcpHttp({
       const inPath = /^\/mcp\/([^/]+)\/?$/.exec(pathname)?.[1];
       const inHeader = /^Bearer\s+(.+)$/i.exec(request.headers.authorization || '')?.[1];
       const allowed = inPath ? sameSecret(inPath, secret) : pathname === '/mcp' && inHeader && sameSecret(inHeader, secret);
-      if (!allowed) return reply(response, 401, { error: 'Missing or wrong secret' });
+      // Not the owner: perhaps a paying customer's API key (when billing is on).
+      let customer = null;
+      if (!allowed && (inPath || inHeader) && (pathname === '/mcp' || inPath) && billingEnabled()) {
+        try {
+          customer = await authenticate(inPath || inHeader);
+        } catch (error) {
+          return reply(response, error.statusCode || 500, { error: error.message });
+        }
+      }
+      if (!allowed && !customer) return reply(response, 401, { error: 'Missing or wrong secret' });
       // Each request stands alone (no sessions), so there is no stream to open with GET.
       if (request.method !== 'POST') return reply(response, 405, { error: 'Use POST' }, { allow: 'POST' });
 
@@ -418,7 +449,7 @@ export async function startMcpHttp({
         return reply(response, 400, { error: 'Request body must be JSON' });
       }
 
-      await handleMcpRequest(request, response, body, platform);
+      await handleMcpRequest(request, response, body, platform, { customer });
     } catch (error) {
       if (!response.headersSent) reply(response, 500, { error: error.message });
       else response.end();

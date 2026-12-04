@@ -13,6 +13,9 @@ import { parseCron, cronMatches } from './cron.js';
 import { scrapeOne } from '../engine/crawler.js';
 import { handleMcpRequest, warmUp } from '../mcp.js';
 import { keepAwake } from '../keepawake.js';
+import { authenticate, billingEnabled } from '../billing/core.js';
+import { handleBillingRoute } from '../billing/http.js';
+import { customerV1 } from '../billing/meter.js';
 import { scrape, scrapeMany } from '../scrape.js';
 import { map as mapSite } from '../map.js';
 import { search as searchWeb } from '../search.js';
@@ -226,6 +229,10 @@ export async function startServer({ port = 3000, host = '127.0.0.1' } = {}) {
       const hostHeader = String(req.headers.host || '').replace(/:\d+$/, '');
       if (local && !LOOPBACK.has(hostHeader)) throw fail(403, 'This server only answers on localhost');
 
+      // Billing pages and Stripe webhooks: public paths with their own checks.
+      if (await handleBillingRoute(req, res, url, { isOwner: (r) => Boolean(token) && tokenMatches(String(r.headers.authorization || '').replace(/^Bearer\s+/i, ''), token) })) {
+        return undefined;
+      }
       if (req.method === 'GET' && pathname === '/health') {
         return sendJson(res, 200, { status: 'ok', service: 'dancrawl', version: VERSION, uptimeSeconds: Math.round(process.uptime()) });
       }
@@ -245,9 +252,17 @@ export async function startServer({ port = 3000, host = '127.0.0.1' } = {}) {
         if (token) {
           const header = String(req.headers.authorization || '');
           const given = header.startsWith('Bearer ') ? header.slice(7) : req.headers['x-api-key'] || url.searchParams.get('token') || fromPath;
-          if (!tokenMatches(given, token)) {
+          const customer = !tokenMatches(given, token) && billingEnabled() ? await authenticate(given) : null;
+          if (!tokenMatches(given, token) && !customer) {
             res.setHeader('www-authenticate', 'Bearer realm="dancrawl"');
             throw fail(401, 'Missing or wrong API token');
+          }
+          if (customer) {
+            if (req.method !== 'POST') {
+              res.setHeader('allow', 'POST');
+              throw fail(405, 'Use POST');
+            }
+            return void (await handleMcpRequest(req, res, await readBody(req), platform, { customer }));
           }
         } else {
           if (fromPath) throw fail(404, 'Not found');
@@ -275,7 +290,13 @@ export async function startServer({ port = 3000, host = '127.0.0.1' } = {}) {
       if (token && pathname !== '/api/health') {
         const header = String(req.headers.authorization || '');
         const given = header.startsWith('Bearer ') ? header.slice(7) : req.headers['x-api-key'] || url.searchParams.get('token');
-        if (!tokenMatches(given, token)) throw fail(401, 'Missing or wrong API token');
+        if (!tokenMatches(given, token)) {
+          // A paying customer's key opens the page-reading API (/v1), metered, and nothing else.
+          const customer = billingEnabled() && pathname.startsWith('/v1/') ? await authenticate(given) : null;
+          if (!customer) throw fail(401, 'Missing or wrong API token');
+          if (req.method !== 'POST') throw fail(405, 'Use POST');
+          return void sendJson(res, 200, await customerV1(pathname, await readBody(req), customer));
+        }
       }
 
       for (const r of routes) {

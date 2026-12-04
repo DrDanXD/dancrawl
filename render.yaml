@@ -18,3 +18,10 @@ services:
         value: "1"
       - key: DANCRAWL_MAX_RUNS
         value: "1"
+      # Selling Dan Crawl (optional; see "Sell it" in the README). Leave these empty to keep it private.
+      - key: STRIPE_API_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: STRIPE_CONNECT_WEBHOOK_SECRET
+        sync: false

@@ -116,6 +116,7 @@ const commands = {
     const stop = async () => {
       console.log('\nShutting down, stopping active runs...');
       await app.close();
+      await (await import('../billing/core.js')).finalFlush();
       process.exit(0);
     };
     process.once('SIGINT', stop);

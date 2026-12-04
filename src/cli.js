@@ -6,8 +6,16 @@ import os from 'node:os';
 
 // Crawling into datasets, the dashboard server, actors, saved sites and exports live in the platform.
 const PLATFORM = ['serve', 'crawl', 'run', 'run-all', 'sites', 'actors', 'export', 'setup-browser'];
-const isPlatformCommand = PLATFORM.includes(process.argv[2]);
-if (isPlatformCommand) {
+const isPlatformCommand = PLATFORM.includes(process.argv[2]) || process.argv[2] === 'billing';
+if (process.argv[2] === 'billing') {
+  const { runBillingCommand } = await import('./billing/cli.js');
+  try {
+    await runBillingCommand(process.argv.slice(3));
+  } catch (error) {
+    console.error(`dancrawl billing: ${error.message}`);
+    process.exitCode = 1;
+  }
+} else if (isPlatformCommand) {
   const { runPlatformCommand } = await import('./platform/cli.js');
   await runPlatformCommand(process.argv[2], process.argv.slice(3));
 }
@@ -145,7 +153,8 @@ function fileName(url, taken) {
 async function main() {
   if (flags.help || !command || command === 'help') {
     const { PLATFORM_HELP } = await import('./platform/cli.js');
-    return print(HELP + PLATFORM_HELP);
+    const { BILLING_HELP } = await import('./billing/cli.js');
+    return print(HELP + PLATFORM_HELP + BILLING_HELP);
   }
 
   if (command === 'mcp' && flags.http) {
@@ -161,6 +170,11 @@ async function main() {
     else if (keepAwakeUnmet()) {
       note('DANCRAWL_KEEP_AWAKE is on, but this host does not report its public address. Set it to the address itself, for example https://my-app.example.com');
     }
+    // Hosts stop the server with SIGTERM (a deploy, or sleep on a free plan): save the page counts first.
+    const { finalFlush } = await import('./billing/core.js');
+    const stop = () => finalFlush().finally(() => process.exit(0));
+    process.once('SIGTERM', stop);
+    process.once('SIGINT', stop);
     return new Promise(() => {});
   }
   if (command === 'mcp') {

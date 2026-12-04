@@ -314,6 +314,55 @@ For dependable results:
 
 Google's own Custom Search JSON API is closed to new customers and ends on January 1, 2027.
 
+## Sell it (Stripe)
+
+Dan Crawl can sell itself. Turn it on and anyone can buy pages on `/billing`, get their own API key, and use Dan Crawl from Claude or from code. You keep your own token, unmetered.
+
+```
+customer ──> /billing ──> Stripe Checkout ──> webhook ──> API key (shown once)
+                                                              │
+                 Claude connector  /mcp/<key>  ◄──────────────┤  every page read is counted
+                 Your code         /v1/scrape  ◄──────────────┘
+                                                              │
+        actors that name a creator ──> creator's share ──> monthly Stripe transfer (Connect)
+```
+
+| What | Stripe product | Default |
+| --- | --- | --- |
+| **Dan Crawl Pro**: a monthly plan, cancel any time | Billing (subscription + Customer Portal) | $19 a month for 20,000 pages |
+| **Page pack**: pages that never expire, used after the plan's pages | Payments (Checkout) | $10 for 10,000 pages, buy 1 to 50 at once |
+| **Creators**: people whose actors customers run get a share | Connect (Accounts v2 recipients, Express dashboard) | 50% of a page's pack price, paid monthly |
+
+One page is one page read, one search or one research lookup (a search that also scrapes counts its pages too). Failed reads cost nothing. Crawls hold the pages left when they start, may not read more than that, and are charged for the pages they actually read. Reading back results is free.
+
+**Set it up (about 15 minutes, in Stripe's test mode first):**
+
+1. In the Stripe Dashboard, make a restricted key (`rk_test_...`). It needs write access to products, prices, Checkout, customers, the customer portal, transfers and connected accounts, and read access to subscriptions and charges; if a call is refused, Stripe's error names the missing permission. Set it as `STRIPE_API_KEY` on your server (on Render: the service's Environment page).
+2. Run `dancrawl billing setup`. It creates the plan and the page pack and prints the next steps. (Without a shell, skip it: the first checkout creates them.)
+3. Add a webhook endpoint at `https://<your server>/billing/webhook` with the events `setup` printed (the list is also in `src/billing/core.js`). Put its signing secret in `STRIPE_WEBHOOK_SECRET`.
+4. Turn on the Customer Portal in the Dashboard's billing settings, so subscribers can change their card or cancel.
+5. For creators: add an event destination for connected accounts with thin events at `https://<your server>/billing/webhook/connect` and put its secret in `STRIPE_CONNECT_WEBHOOK_SECRET`.
+6. Share `https://<your server>/billing`. Buy a pack with a [Stripe test card](https://docs.stripe.com/testing) to see the whole path.
+
+**Running it.** Without a shell (Render's free plan has none), use the owner's API with your token as `Authorization: Bearer <token>`:
+
+| | Command line | HTTP |
+| --- | --- | --- |
+| Customers, creators, earnings | `dancrawl billing status` | `GET /billing/admin/status` |
+| Add a creator, get their onboarding link | `dancrawl billing creator add --name "Ana" --email ana@example.com` | `POST /billing/admin/creators` `{"name","email","country"}` |
+| Pay creators for last month | `dancrawl billing payout [--month 2026-11] [--dry-run]` | `POST /billing/admin/payouts` `{"month","dryRun"}` |
+| Lift a pause after a dispute | `dancrawl billing unsuspend cus_...` | `POST /billing/admin/customers/cus_.../unsuspend` |
+| New key for a customer who lost theirs | `dancrawl billing new-key cus_...` | `POST /billing/admin/customers/cus_.../key` |
+
+A creator's actors earn once their `actor.json` has `"creator": "crt_..."`. Payouts run only for finished months, skip creators who have not finished Stripe's onboarding, and carry an idempotency key, so running one twice never pays twice.
+
+**What happens on its own.** Refunds take back their pages. A dispute or an early fraud warning pauses that customer's key until you lift it. A bank payment that has not cleared grants nothing until it does. Each customer's key fingerprint, pack pages, pages used this month and pause are copied into their Stripe customer record, so a server whose disk is wiped (Render's free plan, on every restart) rebuilds everything from Stripe. Customers never get your saved sites or run history, and never reach private-network addresses.
+
+**Good to know.**
+- **Tax.** Stripe Tax is off until you turn it on. To collect sales tax or VAT: register where you must in the Dashboard, pick your product's tax code from [Stripe's tax code list](https://docs.stripe.com/tax/tax-codes) and set it as `DANCRAWL_TAX_CODE` before `billing setup`, then set `STRIPE_AUTOMATIC_TAX=1`.
+- **Usage billing.** Pages are counted by Dan Crawl, not billed per use by Stripe. That keeps it simple: a flat plan plus prepaid packs. If you later want true pay-as-you-go invoices, credit burn-down or per-customer contracts, Stripe recommends Metronome for that.
+- **Lost keys.** Customers cannot recover a key themselves yet. You issue a new one (table above) and the old one stops working.
+
 ## Settings
 
 | Variable | Meaning |
@@ -331,6 +380,12 @@ Google's own Custom Search JSON API is closed to new customers and ends on Janua
 | `DANCRAWL_PROXY`, `HTTPS_PROXY` | Send traffic through a proxy. |
 | `DANCRAWL_USER_AGENT` | Override the user agent used by `scrape`. |
 | `DANCRAWL_BROWSER_IDLE_MS` | Close the browser after this long without a JavaScript page (default five minutes). |
+| `STRIPE_API_KEY` | Turns on selling (see [Sell it](#sell-it-stripe)). A restricted key (`rk_test_...`, later `rk_live_...`) is best. |
+| `STRIPE_WEBHOOK_SECRET`, `STRIPE_CONNECT_WEBHOOK_SECRET` | Signing secrets of the two webhook endpoints. |
+| `DANCRAWL_PUBLIC_URL` | The address customers come back to after paying. Render's `RENDER_EXTERNAL_URL` is used when this is empty. |
+| `DANCRAWL_PRO_PRICE_CENTS`, `DANCRAWL_PRO_PAGES`, `DANCRAWL_PACK_PRICE_CENTS`, `DANCRAWL_PACK_PAGES` | Prices and pages (defaults 1900, 20000, 1000, 10000). Run `billing setup` after changing them; existing subscribers keep their price. |
+| `DANCRAWL_CREATOR_SHARE_PERCENT`, `DANCRAWL_MIN_PAYOUT_CENTS` | Creators' share (default 50) and the smallest transfer (default 100 cents). |
+| `DANCRAWL_TAX_CODE`, `STRIPE_AUTOMATIC_TAX=1` | Stripe Tax, once you have registered (see above). |
 
 ## Write your own actor
 
@@ -374,11 +429,12 @@ src/                reading: scrape, extract, browser, cache, map, search, pdf
 src/sources/        research: papers, trials, arxiv
 src/engine/         the fast crawler: fetcher, queues, robots, sitemaps, selector extraction
 src/platform/       runs, storage, saved sites, schedules, the server, the crawl tools for Claude
+src/billing/        selling: Stripe Checkout, plans, page counting, webhooks, creators (Connect)
 src/mcp.js          the one MCP server (all 19 tools)
 actors/             site-crawler, pubmed-search, and yours
 public/index.html   the dashboard (one file, no build step)
 bench/              benchmarks
-test/               82 tests
+test/               99 tests (Stripe is a local stand-in)
 ```
 
 ## Tests
@@ -387,7 +443,7 @@ test/               82 tests
 npm test
 ```
 
-82 tests, all against local practice sites and stand-in data services, so they need no internet: reading (static and JavaScript pages, late-loading content, PDFs, tables, caching), structured data, search, the research tools, the crawl engine, the platform and its API, and the Claude tools over both connection types.
+99 tests, all against local practice sites and stand-in data services (Stripe included), so they need no internet or keys: reading (static and JavaScript pages, late-loading content, PDFs, tables, caching), structured data, search, the research tools, the crawl engine, the platform and its API, the Claude tools over both connection types, and selling (Checkout, webhooks, page counting, refunds, disputes, restarts, creator payouts).
 
 ## Licence
 
