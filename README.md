@@ -244,6 +244,18 @@ docker run -p 3003:3003 -e DANCRAWL_MCP_TOKEN=your-long-secret dancrawl
 
 To serve the dashboard and API as well as the Claude tools, start it with `node src/cli.js serve` (set `HOST=0.0.0.0` and a token). Put HTTPS in front; Claude requires HTTPS on port 443.
 
+**Your own Windows PC as the server.** A PC at home has far more CPU than a free host. `scripts/setup-windows.ps1` installs Dan Crawl, starts it at every login, keeps the PC awake while plugged in, and gives it a public https address with [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) (free for personal use). In PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/DrDanXD/dancrawl/main/scripts/setup-windows.ps1 -OutFile $env:TEMP\setup-dancrawl.ps1
+```
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File $env:TEMP\setup-dancrawl.ps1
+```
+
+It prints the connector address at the end. The PC answers only while it is awake and online.
+
 ### D. Cowork on your own computer, without hosting
 
 Open **Customize > Plugins** in Claude, choose **Add > Add marketplace**, and enter `DrDanXD/dancrawl`. A plugin's local server loads when the Cowork session runs on your computer. Chat does not use it.
